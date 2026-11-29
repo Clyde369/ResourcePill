@@ -1,0 +1,22 @@
+[package]
+name = "resource-pill-mac"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "ResourcePill for macOS: the always-on-top stats pill"
+
+[[bin]]
+name = "ResourcePill"
+path = "src/main.rs"
+
+[dependencies]
+eframe = "0.37"
+sysinfo = "0.40"
+chrono = "0.4"
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true
+
+[workspace] # its own workspace: the Windows crates never build here
