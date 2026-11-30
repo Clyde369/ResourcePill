@@ -6,7 +6,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
@@ -28,6 +28,7 @@ pub enum Ev {
 
 pub struct Recorder {
     stop: Arc<AtomicBool>,
+    level: Arc<AtomicU32>, // loudness right now (f32 bits), for the moving bars
     pub events: mpsc::Receiver<Ev>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -37,18 +38,24 @@ impl Recorder {
     pub fn start(wake: impl Fn() + Send + 'static) -> Recorder {
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, events) = mpsc::channel();
-        let s = stop.clone();
+        let level = Arc::new(AtomicU32::new(0));
+        let (s, l) = (stop.clone(), level.clone());
         let thread = std::thread::spawn(move || {
             let emit = |e: Ev| {
                 let _ = tx.send(e);
                 wake();
             };
-            emit(match run(&s, &emit) {
+            emit(match run(&s, &l, &emit) {
                 Ok(p) => Ev::Saved(p),
                 Err(e) => Ev::Failed(e),
             });
         });
-        Recorder { stop, events, thread: Some(thread) }
+        Recorder { stop, level, events, thread: Some(thread) }
+    }
+
+    /// 0 (quiet) to 1 (loud).
+    pub fn level(&self) -> f32 {
+        f32::from_bits(self.level.load(Ordering::Relaxed))
     }
 
     pub fn stop(&self) {
@@ -376,7 +383,7 @@ fn device(src: Src) -> Option<cpal::Device> {
 }
 
 /// cpal records an output-only device through a CoreAudio tap, i.e. what it is playing.
-fn open(src: Src, tx: mpsc::Sender<Chunk>, t0: Instant, broken: Arc<AtomicBool>) -> Result<cpal::Stream, String> {
+fn open(src: Src, tx: mpsc::Sender<Chunk>, t0: Instant, broken: Arc<AtomicBool>, level: Arc<AtomicU32>) -> Result<cpal::Stream, String> {
     let d = device(src).ok_or("no device")?;
     let cfg = if src == Src::Mac {
         if d.supports_input() {
@@ -393,7 +400,11 @@ fn open(src: Src, tx: mpsc::Sender<Chunk>, t0: Instant, broken: Arc<AtomicBool>)
         .build_input_stream::<f32, _, _>(
             cfg,
             move |data, _| {
-                let mono = data.chunks(ch).map(|f| f.iter().sum::<f32>() / ch as f32).collect();
+                let mono: Vec<f32> = data.chunks(ch).map(|f| f.iter().sum::<f32>() / ch as f32).collect();
+                let rms = (mono.iter().map(|x| x * x).sum::<f32>() / mono.len().max(1) as f32).sqrt();
+                // rises at once, falls gently; both sources feed the one meter
+                let was = f32::from_bits(level.load(Ordering::Relaxed));
+                level.store((rms * 6.0).min(1.0).max(was * 0.9).to_bits(), Ordering::Relaxed);
                 let _ = tx.send(Chunk { src, rate, end: t0.elapsed().as_secs_f64(), mono });
             },
             move |_| broken.store(true, Ordering::Relaxed),
@@ -404,10 +415,10 @@ fn open(src: Src, tx: mpsc::Sender<Chunk>, t0: Instant, broken: Arc<AtomicBool>)
     Ok(stream)
 }
 
-fn open_all(tx: &mpsc::Sender<Chunk>, t0: Instant, broken: &Arc<AtomicBool>, emit: &dyn Fn(Ev)) -> Vec<cpal::Stream> {
+fn open_all(tx: &mpsc::Sender<Chunk>, t0: Instant, broken: &Arc<AtomicBool>, level: &Arc<AtomicU32>, emit: &dyn Fn(Ev)) -> Vec<cpal::Stream> {
     let mut out = Vec::new();
     for (src, name) in [(Src::Mac, "Mac sound"), (Src::Mic, "Microphone")] {
-        match open(src, tx.clone(), t0, broken.clone()) {
+        match open(src, tx.clone(), t0, broken.clone(), level.clone()) {
             Ok(s) => out.push(s),
             Err(e) => emit(Ev::Status(format!("{name} is not being recorded: {e}"))),
         }
@@ -419,7 +430,7 @@ fn devices() -> [Option<String>; 2] {
     [Src::Mac, Src::Mic].map(|s| device(s)?.id().ok().map(|i| i.id().to_string()))
 }
 
-fn run(stop: &AtomicBool, emit: &dyn Fn(Ev)) -> Result<PathBuf, String> {
+fn run(stop: &AtomicBool, level: &Arc<AtomicU32>, emit: &dyn Fn(Ev)) -> Result<PathBuf, String> {
     let models = models_dir();
     for id in NEEDED {
         install(catalog::find(id).ok_or("unknown model")?, &models, stop, emit)?;
@@ -441,7 +452,7 @@ fn run(stop: &AtomicBool, emit: &dyn Fn(Ev)) -> Result<PathBuf, String> {
     let broken = Arc::new(AtomicBool::new(false));
     let mut in_use = devices();
     emit(Ev::Live);
-    let mut streams = open_all(&tx, t0, &broken, emit);
+    let mut streams = open_all(&tx, t0, &broken, level, emit);
     if streams.is_empty() {
         return Err("No sound to record: allow ResourcePill under System Settings → Privacy & Security → Microphone".into());
     }
@@ -490,7 +501,7 @@ fn run(stop: &AtomicBool, emit: &dyn Fn(Ev)) -> Result<PathBuf, String> {
             if broken.swap(false, Ordering::Relaxed) || now != in_use {
                 in_use = now; // headphones plugged in or out: follow the new devices
                 streams.clear();
-                streams = open_all(&tx, t0, &broken, emit);
+                streams = open_all(&tx, t0, &broken, level, emit);
             }
         }
     }

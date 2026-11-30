@@ -16,7 +16,7 @@ cat > "$app/Contents/Info.plist" <<'EOF'
 <key>CFBundleIdentifier</key><string>com.resourcepill.mac</string>
 <key>CFBundleExecutable</key><string>ResourcePill</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.2.0</string>
+<key>CFBundleShortVersionString</key><string>0.3.0</string>
 <key>LSMinimumSystemVersion</key><string>14.6</string>
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
