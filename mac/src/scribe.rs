@@ -1,0 +1,545 @@
+//! Meeting recorder: the Mac's own sound (CoreAudio tap) plus the microphone, transcribed live on
+//! this Mac with Parakeet TDT v3 (same model and engine as the Windows app). Nothing is uploaded.
+//! The recognition half mirrors scribe/src/main.rs on Windows.
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use sherpa_onnx::*;
+
+use crate::catalog;
+
+const RATE: i32 = 16_000;
+const NEEDED: [&str; 3] = ["vad", "voiceprint", "parakeet-v3"];
+
+pub enum Ev {
+    Status(String),
+    Live,                 // recording has started
+    Line(String, String), // who, text
+    Saved(PathBuf),       // the transcript; the recorder has finished
+    Failed(String),       // the recorder has finished
+}
+
+pub struct Recorder {
+    stop: Arc<AtomicBool>,
+    pub events: mpsc::Receiver<Ev>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Recorder {
+    /// `wake` is called after every event so the window repaints.
+    pub fn start(wake: impl Fn() + Send + 'static) -> Recorder {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, events) = mpsc::channel();
+        let s = stop.clone();
+        let thread = std::thread::spawn(move || {
+            let emit = |e: Ev| {
+                let _ = tx.send(e);
+                wake();
+            };
+            emit(match run(&s, &emit) {
+                Ok(p) => Ev::Saved(p),
+                Err(e) => Ev::Failed(e),
+            });
+        });
+        Recorder { stop, events, thread: Some(thread) }
+    }
+
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Drop for Recorder {
+    /// Quitting mid-recording still saves the transcript.
+    fn drop(&mut self) {
+        self.stop();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn home() -> PathBuf {
+    PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+}
+
+fn models_dir() -> PathBuf {
+    home().join("Library/Application Support/ResourcePill/models")
+}
+
+pub fn recordings_dir() -> PathBuf {
+    home().join("Documents/ResourcePill/Recordings")
+}
+
+// ---------- models ----------
+
+fn sha256(p: &Path) -> Option<String> {
+    let out = Command::new("/usr/bin/shasum").args(["-a", "256"]).arg(p).output().ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).split_whitespace().next()?.to_string())
+}
+
+/// Download one model with macOS's own curl (resumable), check it, and move it into place whole.
+fn install(m: &catalog::Model, models: &Path, stop: &AtomicBool, emit: &dyn Fn(Ev)) -> Result<(), String> {
+    let dir = models.join(m.id);
+    if dir.join(m.marker).exists() {
+        return Ok(());
+    }
+    let tmp = models.join(format!("{}.download", m.id));
+    let staged = tmp.join("files");
+    let _ = fs::remove_dir_all(&staged);
+    fs::create_dir_all(&staged).map_err(|e| e.to_string())?;
+    for f in m.files {
+        let name = f.url.rsplit('/').next().unwrap_or("download");
+        let part = tmp.join(name);
+        let good = || f.sha256.is_some_and(|want| sha256(&part).as_deref() == Some(want));
+        if !(part.exists() && good()) {
+            let mut curl = Command::new("/usr/bin/curl")
+                .args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--retry", "3", "-C", "-", "-o"])
+                .arg(&part)
+                .arg(f.url)
+                .stdin(Stdio::null())
+                .spawn()
+                .map_err(|e| format!("Could not start the download: {e}"))?;
+            let status = loop {
+                if stop.load(Ordering::Relaxed) {
+                    let _ = curl.kill();
+                    let _ = curl.wait();
+                    return Err("Download stopped. Press record to carry on.".into());
+                }
+                if let Some(s) = curl.try_wait().map_err(|e| e.to_string())? {
+                    break s;
+                }
+                let mb = fs::metadata(&part).map_or(0, |d| d.len() / 1_000_000);
+                emit(Ev::Status(format!("Downloading {} (once) · {mb} of about {} MB", m.name, m.size_mb)));
+                std::thread::sleep(Duration::from_millis(500));
+            };
+            if !status.success() {
+                return Err(format!("Could not download {}. Check your internet and press record again.", m.name));
+            }
+        }
+        if f.sha256.is_some() && !good() {
+            let _ = fs::remove_file(&part);
+            return Err(format!("{} failed its safety check, so it was deleted. Please try again.", m.name));
+        }
+        if f.unpack {
+            emit(Ev::Status(format!("Unpacking {}…", m.name)));
+            let ok = Command::new("/usr/bin/tar").arg("-xf").arg(&part).arg("-C").arg(&staged).arg("--strip-components=1").status();
+            if !ok.is_ok_and(|s| s.success()) {
+                return Err(format!("Could not unpack {}", m.name));
+            }
+        } else {
+            fs::rename(&part, staged.join(name)).map_err(|e| e.to_string())?;
+        }
+    }
+    if !staged.join(m.marker).exists() {
+        return Err(format!("{} downloaded but looks incomplete", m.name));
+    }
+    let _ = fs::remove_dir_all(&dir);
+    fs::rename(&staged, &dir).map_err(|e| e.to_string())?;
+    let _ = fs::remove_dir_all(&tmp);
+    Ok(())
+}
+
+fn path(p: PathBuf) -> Option<String> {
+    Some(p.to_string_lossy().into_owned())
+}
+
+fn recognizer(models: &Path) -> Result<OfflineRecognizer, String> {
+    let dir = models.join("parakeet-v3");
+    let mut c = OfflineRecognizerConfig::default();
+    c.model_config.num_threads = 4; // the M-series performance cores
+    c.model_config.tokens = path(dir.join("tokens.txt"));
+    c.model_config.transducer = OfflineTransducerModelConfig {
+        encoder: path(dir.join("encoder.int8.onnx")),
+        decoder: path(dir.join("decoder.int8.onnx")),
+        joiner: path(dir.join("joiner.int8.onnx")),
+    };
+    c.model_config.model_type = Some("nemo_transducer".into());
+    OfflineRecognizer::create(&c).ok_or_else(|| "Could not load the speech model".into())
+}
+
+// ---------- phrases ----------
+
+/// One audio source: resampled to 16 kHz, gaps filled with silence, cut into phrases.
+struct Track {
+    vad: VoiceActivityDetector,
+    pending: Vec<f32>,
+    produced: u64, // 16 kHz samples so far, i.e. where this track is on the shared timeline
+    resampler: Option<(u32, LinearResampler)>,
+}
+
+type Phrase = (f64, Vec<f32>); // start in seconds, samples
+
+/// Silence needed to bring a track that has `produced` samples up to `t` seconds (0.2 s tolerance).
+fn gap(produced: u64, t: f64) -> usize {
+    let expected = (t.max(0.0) * RATE as f64) as u64;
+    if expected > produced + RATE as u64 / 5 { (expected - produced) as usize } else { 0 }
+}
+
+impl Track {
+    fn new(models: &Path) -> Result<Track, String> {
+        let c = VadModelConfig {
+            silero_vad: SileroVadModelConfig {
+                model: path(models.join("vad").join("silero_vad.onnx")),
+                threshold: 0.5,
+                min_silence_duration: 0.5,
+                min_speech_duration: 0.25,
+                window_size: 512,
+                max_speech_duration: 20.0,
+            },
+            sample_rate: RATE,
+            num_threads: 1,
+            ..Default::default()
+        };
+        let vad = VoiceActivityDetector::create(&c, 60.0).ok_or("Could not load voice detection")?;
+        Ok(Track { vad, pending: Vec::new(), produced: 0, resampler: None })
+    }
+
+    fn push(&mut self, samples: &[f32]) -> Vec<Phrase> {
+        self.produced += samples.len() as u64;
+        self.pending.extend_from_slice(samples);
+        let whole = self.pending.len() / 512 * 512;
+        for w in self.pending[..whole].chunks(512) {
+            self.vad.accept_waveform(w);
+        }
+        self.pending.drain(..whole);
+        self.drain()
+    }
+
+    fn pad_to(&mut self, t: f64) -> Vec<Phrase> {
+        match gap(self.produced, t) {
+            0 => Vec::new(),
+            n => self.push(&vec![0.0; n]),
+        }
+    }
+
+    /// Audio captured at `rate`, whose first sample is `start` seconds into the recording.
+    fn capture(&mut self, rate: u32, start: f64, samples: &[f32]) -> Vec<Phrase> {
+        let mut out = self.pad_to(start);
+        if self.resampler.as_ref().is_none_or(|r| r.0 != rate) {
+            self.resampler = LinearResampler::create(rate as i32, RATE).map(|r| (rate, r));
+        }
+        if let Some((_, r)) = &self.resampler {
+            let s = r.resample(samples, false);
+            out.extend(self.push(&s));
+        }
+        out
+    }
+
+    fn drain(&mut self) -> Vec<Phrase> {
+        let mut out = Vec::new();
+        while !self.vad.is_empty() {
+            if let Some(s) = self.vad.front() {
+                out.push((s.start() as f64 / RATE as f64, s.samples().to_vec()));
+            }
+            self.vad.pop();
+        }
+        out
+    }
+
+    fn finish(&mut self) -> Vec<Phrase> {
+        self.vad.flush();
+        self.drain()
+    }
+}
+
+/// Tells the other people apart: cosine similarity against running average voiceprints.
+struct Speakers {
+    extractor: SpeakerEmbeddingExtractor,
+    known: Vec<(Vec<f32>, f32)>, // unit centroid, phrases heard
+    last: usize,
+}
+
+fn unit(v: &mut [f32]) {
+    let n = v.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-6);
+    v.iter_mut().for_each(|x| *x /= n);
+}
+
+impl Speakers {
+    fn new(models: &Path) -> Result<Speakers, String> {
+        let c = SpeakerEmbeddingExtractorConfig { model: path(models.join("voiceprint").join("nemo_en_titanet_large.onnx")), num_threads: 1, debug: false, provider: None };
+        Ok(Speakers { extractor: SpeakerEmbeddingExtractor::create(&c).ok_or("Could not load the speaker model")?, known: Vec::new(), last: 0 })
+    }
+
+    fn label(&mut self, samples: &[f32]) -> String {
+        if let Some(e) = self.embed(samples) {
+            self.last = self.assign(e);
+        }
+        format!("Speaker {}", self.last + 1)
+    }
+
+    fn embed(&self, samples: &[f32]) -> Option<Vec<f32>> {
+        if samples.len() < RATE as usize {
+            return None; // under a second a voiceprint is unreliable: keep the previous speaker
+        }
+        let st = self.extractor.create_stream()?;
+        st.accept_waveform(RATE, samples);
+        st.input_finished();
+        if !self.extractor.is_ready(&st) {
+            return None;
+        }
+        let mut e = self.extractor.compute(&st)?;
+        unit(&mut e);
+        Some(e)
+    }
+
+    fn assign(&mut self, e: Vec<f32>) -> usize {
+        let sim = |c: &[f32]| c.iter().zip(&e).map(|(a, b)| a * b).sum::<f32>();
+        let best = self.known.iter().enumerate().map(|(i, (c, _))| (i, sim(c))).max_by(|a, b| a.1.total_cmp(&b.1));
+        match best {
+            Some((i, s)) if s >= 0.5 => {
+                let (c, n) = &mut self.known[i];
+                let w = 1.0 / (*n + 1.0);
+                c.iter_mut().zip(&e).for_each(|(a, b)| *a = *a * (1.0 - w) + b * w);
+                unit(c);
+                *n += 1.0;
+                i
+            }
+            _ => {
+                self.known.push((e, 1.0));
+                self.known.len() - 1
+            }
+        }
+    }
+}
+
+struct Line {
+    t: f64,
+    who: String,
+    text: String,
+}
+
+impl Line {
+    fn md(&self) -> String {
+        format!("**[{:02}:{:02}] {}:** {}\n\n", self.t as u64 / 60, self.t as u64 % 60, self.who, self.text)
+    }
+}
+
+/// Turns phrases into transcript lines.
+struct Writer {
+    rec: OfflineRecognizer,
+    speakers: Speakers,
+    heard: Vec<(f64, f64)>, // when the Mac's own sound had speech, to recognise its echo in the mic
+    lines: Vec<Line>,
+}
+
+impl Writer {
+    fn new(models: &Path) -> Result<Writer, String> {
+        Ok(Writer { rec: recognizer(models)?, speakers: Speakers::new(models)?, heard: Vec::new(), lines: Vec::new() })
+    }
+
+    fn add(&mut self, src: Src, (t, samples): Phrase) -> Option<&Line> {
+        let end = t + samples.len() as f64 / RATE as f64;
+        // without headphones the mic hears the speakers: skip phrases mostly covered by Mac sound
+        // ponytail: only sees Mac phrases that already ended, so some echo can slip through; headphones avoid it
+        if src == Src::Mic && self.heard.iter().map(|&(a, b)| (b.min(end) - a.max(t)).max(0.0)).sum::<f64>() > 0.6 * (end - t) {
+            return None;
+        }
+        if src == Src::Mac {
+            self.heard.push((t, end));
+        }
+        let st = self.rec.create_stream();
+        st.accept_waveform(RATE, &samples);
+        self.rec.decode(&st);
+        let text = st.get_result().map(|r| r.text.trim().to_string()).filter(|s| !s.is_empty())?;
+        let who = if src == Src::Mic { "You".into() } else { self.speakers.label(&samples) };
+        self.lines.push(Line { t, who, text });
+        self.lines.last()
+    }
+}
+
+// ---------- capture ----------
+
+#[derive(Clone, Copy, PartialEq)]
+enum Src {
+    Mac,
+    Mic,
+}
+
+struct Chunk {
+    src: Src,
+    rate: u32,
+    end: f64, // seconds into the recording
+    mono: Vec<f32>,
+}
+
+fn device(src: Src) -> Option<cpal::Device> {
+    let host = cpal::default_host();
+    if src == Src::Mac { host.default_output_device() } else { host.default_input_device() }
+}
+
+/// cpal records an output-only device through a CoreAudio tap, i.e. what it is playing.
+fn open(src: Src, tx: mpsc::Sender<Chunk>, t0: Instant, broken: Arc<AtomicBool>) -> Result<cpal::Stream, String> {
+    let d = device(src).ok_or("no device")?;
+    let cfg = if src == Src::Mac {
+        if d.supports_input() {
+            // cpal would record this device's microphone instead
+            return Err("this headset is a speaker and microphone in one; switch the output to the Mac's speakers or other headphones".into());
+        }
+        d.default_output_config()
+    } else {
+        d.default_input_config()
+    };
+    let cfg = cfg.map_err(|e| e.to_string())?.config();
+    let (rate, ch) = (cfg.sample_rate, cfg.channels as usize);
+    let stream = d
+        .build_input_stream::<f32, _, _>(
+            cfg,
+            move |data, _| {
+                let mono = data.chunks(ch).map(|f| f.iter().sum::<f32>() / ch as f32).collect();
+                let _ = tx.send(Chunk { src, rate, end: t0.elapsed().as_secs_f64(), mono });
+            },
+            move |_| broken.store(true, Ordering::Relaxed),
+            None,
+        )
+        .map_err(|e| e.to_string())?;
+    stream.play().map_err(|e| e.to_string())?;
+    Ok(stream)
+}
+
+fn open_all(tx: &mpsc::Sender<Chunk>, t0: Instant, broken: &Arc<AtomicBool>, emit: &dyn Fn(Ev)) -> Vec<cpal::Stream> {
+    let mut out = Vec::new();
+    for (src, name) in [(Src::Mac, "Mac sound"), (Src::Mic, "Microphone")] {
+        match open(src, tx.clone(), t0, broken.clone()) {
+            Ok(s) => out.push(s),
+            Err(e) => emit(Ev::Status(format!("{name} is not being recorded: {e}"))),
+        }
+    }
+    out
+}
+
+fn devices() -> [Option<String>; 2] {
+    [Src::Mac, Src::Mic].map(|s| device(s)?.id().ok().map(|i| i.id().to_string()))
+}
+
+fn run(stop: &AtomicBool, emit: &dyn Fn(Ev)) -> Result<PathBuf, String> {
+    let models = models_dir();
+    for id in NEEDED {
+        install(catalog::find(id).ok_or("unknown model")?, &models, stop, emit)?;
+    }
+    if stop.load(Ordering::Relaxed) {
+        return Err("Cancelled".into());
+    }
+    let now = chrono::Local::now();
+    let dir = recordings_dir().join(now.format("%Y-%m-%d %H.%M.%S").to_string());
+    fs::create_dir_all(&dir).map_err(|e| format!("Cannot save to {}: {e}", dir.display()))?;
+    let file = dir.join("transcript.md");
+    let head = format!("# Transcript\n\nRecorded {} · speech model: Parakeet TDT v3, on this Mac\n\n", now.format("%Y-%m-%d %H:%M"));
+    let save_err = |e: std::io::Error| format!("Cannot save the transcript: {e}");
+    fs::write(&file, &head).map_err(save_err)?;
+
+    // capture first: audio queues up while the models load, so the first words are kept
+    let t0 = Instant::now();
+    let (tx, rx) = mpsc::channel();
+    let broken = Arc::new(AtomicBool::new(false));
+    let mut in_use = devices();
+    emit(Ev::Live);
+    let mut streams = open_all(&tx, t0, &broken, emit);
+    if streams.is_empty() {
+        return Err("No sound to record: allow ResourcePill under System Settings → Privacy & Security → Microphone".into());
+    }
+    let mut w = Writer::new(&models)?;
+    let mut mac = Track::new(&models)?;
+    let mut mic = Track::new(&models)?;
+    let mut out = fs::OpenOptions::new().append(true).open(&file).map_err(save_err)?;
+    let mut save = |w: &mut Writer, src: Src, phrases: Vec<Phrase>| -> Result<(), String> {
+        for p in phrases {
+            if let Some(l) = w.add(src, p) {
+                out.write_all(l.md().as_bytes()).map_err(save_err)?; // as it happens: a crash loses nothing
+                emit(Ev::Line(l.who.clone(), l.text.clone()));
+            }
+        }
+        Ok(())
+    };
+    let (mut mic_heard, mut mic_warned) = (false, false);
+    let mut checked = Instant::now();
+    loop {
+        let stopping = stop.load(Ordering::Relaxed);
+        if stopping {
+            streams.clear(); // no more audio; finish what is queued
+        }
+        let t = match rx.recv_timeout(Duration::from_millis(if stopping { 0 } else { 200 })) {
+            Ok(Chunk { src, rate, end, mono }) => {
+                mic_heard |= src == Src::Mic && mono.iter().any(|&x| x != 0.0);
+                let track = if src == Src::Mac { &mut mac } else { &mut mic };
+                let phrases = track.capture(rate, end - mono.len() as f64 / rate as f64, &mono);
+                save(&mut w, src, phrases)?;
+                end
+            }
+            Err(_) if stopping => break,
+            Err(_) => t0.elapsed().as_secs_f64(),
+        };
+        // a source that delivers nothing is silent: keep it moving so its last phrase ends
+        let (a, b) = (mac.pad_to(t - 1.0), mic.pad_to(t - 1.0));
+        save(&mut w, Src::Mac, a)?;
+        save(&mut w, Src::Mic, b)?;
+        if !mic_heard && !mic_warned && t > 8.0 {
+            mic_warned = true;
+            emit(Ev::Status("The microphone is silent: check System Settings → Privacy & Security → Microphone".into()));
+        }
+        if !stopping && checked.elapsed() > Duration::from_secs(2) {
+            checked = Instant::now();
+            let now = devices();
+            if broken.swap(false, Ordering::Relaxed) || now != in_use {
+                in_use = now; // headphones plugged in or out: follow the new devices
+                streams.clear();
+                streams = open_all(&tx, t0, &broken, emit);
+            }
+        }
+    }
+    let (a, b) = (mac.finish(), mic.finish());
+    save(&mut w, Src::Mac, a)?;
+    save(&mut w, Src::Mic, b)?;
+    w.lines.sort_by(|x, y| x.t.total_cmp(&y.t));
+    let body: String = if w.lines.is_empty() { "Nothing was said.\n".into() } else { w.lines.iter().map(Line::md).collect() };
+    // write beside, then swap, so a full disk cannot cost the lines already saved
+    let done = dir.join("transcript.tmp");
+    fs::write(&done, head + &body).and_then(|_| fs::rename(&done, &file)).map_err(save_err)?;
+    Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gaps_are_filled_only_past_the_tolerance() {
+        assert_eq!(gap(0, -1.0), 0);
+        assert_eq!(gap(16_000, 1.1), 0);
+        assert_eq!(gap(16_000, 2.0), 16_000);
+    }
+
+    /// Real speech through the whole path (48 kHz in, phrases, text):
+    /// RP_TEST_MODELS=<models folder> cargo test -- --nocapture
+    #[test]
+    fn transcribes_speech() {
+        let Some(models) = std::env::var_os("RP_TEST_MODELS").map(PathBuf::from) else { return };
+        let wav = Wave::read(&models.join("parakeet-v3/test_wavs/en.wav").to_string_lossy()).expect("test wav");
+        let up = LinearResampler::create(wav.sample_rate(), 48_000).unwrap().resample(wav.samples(), true);
+        let mut w = Writer::new(&models).unwrap();
+        let mut track = Track::new(&models).unwrap();
+        let began = Instant::now();
+        let mut phrases = Vec::new();
+        for (i, c) in up.chunks(480).enumerate() {
+            phrases.extend(track.capture(48_000, 5.0 + i as f64 * 0.01, c)); // starts 5 s in
+        }
+        phrases.extend(track.finish());
+        for p in phrases {
+            if let Some(l) = w.add(Src::Mac, p) {
+                print!("{}", l.md());
+            }
+        }
+        println!("{:.1} s of speech in {:.1} s", up.len() as f64 / 48_000.0, began.elapsed().as_secs_f64());
+        assert!(!w.lines.is_empty() && w.lines.iter().all(|l| l.t >= 4.5 && l.who == "Speaker 1"));
+        // the same sound in the microphone is the speakers' echo, not you
+        let (t, end) = w.heard[0];
+        assert!(w.add(Src::Mic, (t, vec![0.1; ((end - t) * RATE as f64) as usize])).is_none());
+    }
+}
