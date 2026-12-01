@@ -23,13 +23,17 @@ import SwiftUI
 
     init(model: AppModel) { self.model = model }
 
-    var plain: Bool { systemReduceMotion || model.settings.reducePizzazz }
+    var plain: Bool { systemReduceMotion || model.settings.reducePizzazz || model.settings.performance == .low }
+    /// Blur and moving backgrounds.
+    var rich: Bool { !plain && model.settings.performance == .high }
     var ear: EarKind { model.earKind }
+    /// Width of each ear.
+    var earWidth: CGFloat { model.settings.clock ? ear.besideClock : ear.width }
     var metrics: NotchMetrics { metrics(for: phase) }
     func metrics(for p: Phase) -> NotchMetrics {
         switch p {
-        case .closed: .closed(notch: notch, ear: ear.width, peek: peek)
-        case .alert: .alert(notch: notch, ear: ear.width)
+        case .closed: .closed(notch: notch, ear: earWidth, strip: model.settings.loadStrip, peek: peek)
+        case .alert: .alert(notch: notch, ear: earWidth)
         case .open: .open(notch: notch, lift: lift)
         }
     }

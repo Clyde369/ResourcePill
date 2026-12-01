@@ -15,6 +15,8 @@ import SwiftUI
     var glassTint = Settings.saved("glassTint", 0.2) { didSet { put("glassTint", glassTint) } }
     var reducePizzazz = Settings.saved("reducePizzazz", false) { didSet { put("reducePizzazz", reducePizzazz) } }
 
+    var performance = Performance(rawValue: Settings.saved("performance", "")) ?? .medium { didSet { put("performance", performance.rawValue) } }
+
     // Motion
     var motion = MotionStyle(rawValue: Settings.saved("motion", "")) ?? .fluid { didSet { put("motion", motion.rawValue) } }
     var speed = Settings.saved("speed", 1.0) { didSet { put("speed", speed) } }
@@ -23,6 +25,9 @@ import SwiftUI
     // Notch
     var ears = Settings.saved("ears", true) { didSet { put("ears", ears) } }
     var earItems = Set(Settings.saved("earItems", EarKind.choices.map(\.rawValue)).compactMap(EarKind.init)) { didSet { put("earItems", earItems.map(\.rawValue).sorted()) } }
+    var clock = Settings.saved("clock", true) { didSet { put("clock", clock) } }
+    var loadStrip = Settings.saved("loadStrip", true) { didSet { put("loadStrip", loadStrip) } }
+    var chime = ChimeTimes(rawValue: Settings.saved("chime", "")) ?? .half { didSet { put("chime", chime.rawValue) } }
     var openOnHover = Settings.saved("openOnHover", true) { didSet { put("openOnHover", openOnHover) } }
     var hoverDelay = Settings.saved("hoverDelay", 0.09) { didSet { put("hoverDelay", hoverDelay) } }
     var haptics = Settings.saved("haptics", true) { didSet { put("haptics", haptics) } }
@@ -78,6 +83,40 @@ import SwiftUI
     private func put(_ key: String, _ value: Any?) { Self.store.set(value, forKey: key) }
 }
 
+/// How much the notch may use. Every page works in all three.
+enum Performance: String, CaseIterable {
+    case low, medium, high
+    var title: String { rawValue.capitalized }
+    var next: Performance { self == .low ? .medium : self == .medium ? .high : .low }
+    var symbol: String {
+        switch self {
+        case .low: "gauge.with.dots.needle.0percent"
+        case .medium: "gauge.with.dots.needle.50percent"
+        case .high: "gauge.with.dots.needle.100percent"
+        }
+    }
+    var note: String {
+        switch self {
+        case .low: "Lightest. Plain look; music and Paseo only run while the notch is open, so no song or agent alerts."
+        case .medium: "Springs and glass, without blur or moving backgrounds. Alerts stay on."
+        case .high: "Everything: blur, moving backgrounds, the fastest updates."
+        }
+    }
+    /// Seconds between readings, open and closed.
+    var stats: (live: Double, slow: Double) {
+        switch self {
+        case .low: (2, 10)
+        case .medium: (1, 5)
+        case .high: (1, 3)
+        }
+    }
+    /// How many times slower than 1 s (playing) or 2 s (idle) the music helper looks.
+    var musicPace: Double { self == .high ? 1 : 2 }
+    /// Milliseconds that Paseo's list changes are gathered for.
+    var paseoBatch: Int { self == .high ? 120 : 1000 }
+    var background: Bool { self != .low }
+}
+
 enum MotionStyle: String, CaseIterable {
     case calm, fluid, playful
     var base: (duration: Double, bounce: Double) {
@@ -114,6 +153,18 @@ enum EarKind: String, CaseIterable {
         case .none: "minus"
         }
     }
+    /// Width of both ears when the left one is the clock: what is shown, the outer margin and a little
+    /// air towards the notch. The same on both sides, so the notch stays in the middle.
+    var besideClock: CGFloat {
+        switch self {
+        case .recording: 84
+        case .music: 78
+        case .agents, .none: 64
+        case .stats: 68
+        }
+    }
+    /// Space between the ears' contents and the notch's ends.
+    static let margin: CGFloat = 16
     /// Width of each ear.
     var width: CGFloat {
         switch self {

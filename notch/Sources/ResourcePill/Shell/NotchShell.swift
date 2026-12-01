@@ -9,12 +9,16 @@ import SwiftUI
     let state: NotchState
     let panel = NotchPanel()
     private let relay = NotchPanel()
+    /// Lies under the closed notch and notices the pointer, so nothing has to follow it elsewhere.
+    private let door = NotchPanel()
+    private var follower: [Any] = []
     private var monitors: [Any] = []
     private var hotKey: HotKey?
 
     private var hoverTask: Task<Void, Never>?
     private var closeTask: Task<Void, Never>?
     private var alertTask: Task<Void, Never>?
+    private var tidy: Task<Void, Never>?
     /// After an explicit close the pointer has to leave before hovering opens it again.
     private var armed = true
     /// Opened by the keyboard: the pointer being elsewhere is no reason to close yet.
@@ -37,6 +41,13 @@ import SwiftUI
         host.onMouse = { [weak self] in self?.pointerMoved() }
         panel.contentView = host
         place()
+        let sill = NotchHost(rootView: Color.clear)
+        sill.onMouse = { [weak self] in self?.pointerMoved() }
+        door.contentView = sill
+        door.backgroundColor = .black.withAlphaComponent(0.01) // black on black; fully clear would not be hit
+        door.ignoresMouseEvents = false
+        door.mayBeKey = false
+        door.orderFrontRegardless()
         panel.orderFrontRegardless()
         listen()
         follow()
@@ -58,7 +69,26 @@ import SwiftUI
         let shift = LiveTest.offset
         let frame = CGRect(x: (f.midX - size.width / 2).rounded() + shift.width, y: f.maxY - size.height - shift.height, width: size.width, height: size.height)
         if panel.frame != frame { panel.setFrame(frame, display: true) }
+        placeDoor()
         pointerMoved()
+    }
+
+    private func placeDoor() {
+        let m = state.metrics(for: .closed)
+        let r = CGRect(x: panel.frame.midX - m.full.width / 2, y: panel.frame.maxY - m.height, width: m.full.width, height: m.height)
+        if door.frame != r { door.setFrame(r, display: false) }
+    }
+
+    /// Follows the pointer everywhere, but only while that matters: open, dropping down, or at the notch.
+    private func followPointer(_ on: Bool) {
+        guard on == follower.isEmpty else { return }
+        if on {
+            NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseUp]) { [weak self] _ in MainActor.assumeIsolated { self?.pointerMoved() } }.map { follower.append($0) }
+            NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in MainActor.assumeIsolated { self?.clickedElsewhere() } }.map { follower.append($0) }
+        } else {
+            follower.forEach { NSEvent.removeMonitor($0) }
+            follower = []
+        }
     }
 
     private func screen() -> NSScreen? {
@@ -151,6 +181,7 @@ import SwiftUI
         let on = state.metrics.contains(p)
         let through = !on
         if panel.ignoresMouseEvents != through { panel.ignoresMouseEvents = through }
+        followPointer(on || state.phase != .closed || model.settings.screen == "pointer")
 
         switch state.phase {
         case .open:
@@ -186,7 +217,7 @@ import SwiftUI
     }
 
     private func clicked(_ e: NSEvent) -> NSEvent? {
-        guard e.window === panel, state.phase != .open, state.metrics(for: .closed).contains(pointer) else { return e }
+        guard e.window === panel || e.window === door, state.phase != .open, state.metrics(for: .closed).contains(pointer) else { return e }
         armed = true
         open(key: false)
         return nil
@@ -209,7 +240,7 @@ import SwiftUI
             return pointerMoved()
         }
         guard state.phase != .open else {
-            state.badge(a.tab)
+            if a.chime == nil { state.badge(a.tab) }
             if !a.sticky || a.tab == model.tab { AlertCenter.shared.clear(a.id) }
             return
         }
@@ -353,9 +384,6 @@ import SwiftUI
                 return MainActor.assumeIsolated { f(event) == nil } ? nil : e
             }.map { monitors.append($0) }
         }
-        func global(_ m: NSEvent.EventTypeMask, _ f: @escaping (NSEvent) -> Void) { NSEvent.addGlobalMonitorForEvents(matching: m, handler: f).map { monitors.append($0) } }
-        global([.mouseMoved, .leftMouseUp]) { [weak self] _ in MainActor.assumeIsolated { self?.pointerMoved() } }
-        global([.leftMouseDown, .rightMouseDown]) { [weak self] _ in MainActor.assumeIsolated { self?.clickedElsewhere() } }
         local([.mouseMoved, .leftMouseUp, .mouseEntered, .mouseExited]) { [weak self] e in
             self?.pointerMoved()
             return e
@@ -400,9 +428,17 @@ import SwiftUI
         track({ [model] in _ = model.settings.screen }) { [weak self] in self?.place() }
         track({ [model] in _ = model.settings.hotkey }) { [weak self] in self?.updateHotKey() }
         track({ [model] in _ = model.theme.light }) { [weak self] in self?.updateAppearance() }
-        track({ [model, state] in _ = (state.phase, model.earKind) }) { [weak self] in
+        track({ [model, state] in _ = (state.phase, model.earKind, model.settings.clock, model.settings.loadStrip) }) { [weak self] in
             self?.paceStats()
+            self?.placeDoor()
             self?.pointerMoved()
+        }
+        track({ [model, state] in _ = (state.phase == .open, model.settings.performance, model.paseo.answering) }) { [weak self] in
+            guard let self else { return }
+            model.pace(open: state.phase == .open)
+            // the pages are gone once it has closed: give their memory back
+            tidy?.cancel()
+            if state.phase != .open { tidy = after(2) { malloc_zone_pressure_relief(nil, 0) } }
         }
         updateHotKey()
         updateAppearance()
@@ -420,7 +456,7 @@ import SwiftUI
     }
 
     private func paceStats() {
-        model.stats.pace = asleep ? .off : state.phase == .open ? .live : model.earKind == .stats ? .slow : .off
+        model.stats.pace = asleep ? .off : state.phase == .open ? .live : model.earKind == .stats || model.settings.loadStrip ? .slow : .off
     }
 }
 

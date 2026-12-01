@@ -62,11 +62,24 @@ import SwiftUI
     }
 
     func stop() {
+        guard running else { return }
         running = false
         restart?.cancel()
         bridge?.stop()
         bridge = nil
+        status = .connecting
     }
+
+    /// Milliseconds that list changes are gathered for.
+    @ObservationIgnored var batch = 120 {
+        didSet {
+            guard batch != oldValue, running, bridge != nil else { return }
+            stop()
+            start()
+        }
+    }
+    /// An answer is on its way: not the moment to disconnect.
+    var answering: Bool { agents.contains { $0.isAsk && $0.isRunning } }
 
     /// The bridge's process, for checks.
     var bridgePID: Int32? { bridge?.pid }
@@ -86,7 +99,7 @@ import SwiftUI
             self.delay = min(self.delay * 2, 60)
         }
         do {
-            try b.start(script: script)
+            try b.start(script: script, batch: batch)
             send("subscribe", "agents")
             send("subscribe", "workspaces")
             for c in chats.values where c.watchers > 0 { send("subscribe", "timeline:\(c.agentID)") }

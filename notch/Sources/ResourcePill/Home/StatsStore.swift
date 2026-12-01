@@ -19,6 +19,8 @@ import Observation
         var minutes: Int?
     }
     static let length = 60
+    /// Asked for once: each call takes another reference to the port.
+    private static let host = mach_host_self()
 
     // 0...1
     private(set) var cpu = 0.0
@@ -34,12 +36,17 @@ import Observation
     private(set) var downHistory: [Double] = []
     private(set) var upHistory: [Double] = []
     private(set) var battery: Battery?
+    /// How hard the Mac works, 0...1, and in words.
+    private(set) var score = 0.0
+    private(set) var load = Load.idle
 
     @ObservationIgnored var pace = Pace.off { didSet { if pace != oldValue { restart() } } }
+    @ObservationIgnored var every = (live: 1.0, slow: 5.0) { didSet { if every != oldValue { restart() } } }
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var lastTicks: [(busy: UInt32, total: UInt32)] = []
     @ObservationIgnored private var lastNet: (down: UInt64, up: UInt64, at: TimeInterval)?
     @ObservationIgnored private var count = 0
+    @ObservationIgnored private var smooth = 0.0
     /// Snapshots bring their own numbers.
     @ObservationIgnored private var frozen = false
 
@@ -50,7 +57,7 @@ import Observation
         timer?.invalidate()
         timer = nil
         guard pace != .off, !frozen else { return }
-        let every: TimeInterval = pace == .live ? 1 : 5
+        let every: TimeInterval = pace == .live ? self.every.live : self.every.slow
         sample(all: pace == .live)
         let t = Timer(timeInterval: every, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.sample(all: false) } }
         t.tolerance = every * 0.2 // lets macOS fire it together with others
@@ -63,8 +70,15 @@ import Observation
         count += 1
         readCPU()
         readMemory()
+        let graphics = Self.readGPU()
+        // smoothed, and written only when the strip would visibly change
+        let raw = Load.score(cpu: cpu, gpu: graphics, pressure: memory.pressure)
+        smooth += (raw - smooth) * (count < 3 ? 1 : pace == .live ? 0.3 : 0.6)
+        if abs(smooth - score) >= 0.03 { score = smooth }
+        let level = Load.next(load, score: smooth)
+        if level != load { load = level }
         guard pace == .live || all else { return }
-        gpu = Self.readGPU()
+        gpu = graphics
         readNetwork()
         if all || count % 20 == 0 {
             readDisk()
@@ -80,7 +94,7 @@ import Observation
 
     private func readCPU() {
         var n: natural_t = 0, info: processor_info_array_t?, size: mach_msg_type_number_t = 0
-        guard host_processor_info(mach_host_self(), PROCESSOR_CPU_LOAD_INFO, &n, &info, &size) == KERN_SUCCESS, let info else { return }
+        guard host_processor_info(Self.host, PROCESSOR_CPU_LOAD_INFO, &n, &info, &size) == KERN_SUCCESS, let info else { return }
         defer { vm_deallocate(mach_task_self_, vm_address_t(UInt(bitPattern: info)), vm_size_t(size) * vm_size_t(MemoryLayout<integer_t>.stride)) }
         let ticks = (0..<Int(n)).map { i -> (busy: UInt32, total: UInt32) in
             func t(_ s: Int32) -> UInt32 { UInt32(bitPattern: info[i * Int(CPU_STATE_MAX) + Int(s)]) }
@@ -108,10 +122,11 @@ import Observation
 
     private func readMemory() {
         var s = vm_statistics64(), size = mach_msg_type_number_t(MemoryLayout<vm_statistics64>.stride / MemoryLayout<integer_t>.stride)
-        let ok = withUnsafeMutablePointer(to: &s) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(size)) { host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &size) } }
+        let ok = withUnsafeMutablePointer(to: &s) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(size)) { host_statistics64(Self.host, HOST_VM_INFO64, $0, &size) } }
         guard ok == KERN_SUCCESS else { return }
         // what Activity Monitor calls "Memory Used": apps, wired, compressed
-        let pages = UInt64(s.internal_page_count) &- UInt64(s.purgeable_count) + UInt64(s.wire_count) + UInt64(s.compressor_page_count)
+        let apps = UInt64(s.internal_page_count), purgeable = UInt64(s.purgeable_count) // counted at different moments: either can be the larger
+        let pages = (apps > purgeable ? apps - purgeable : 0) + UInt64(s.wire_count) + UInt64(s.compressor_page_count)
         var m = Memory()
         m.used = min(pages * UInt64(getpagesize()), m.total)
         var level: Int32 = 1, len = MemoryLayout<Int32>.size
@@ -182,8 +197,9 @@ import Observation
     }
 
     /// Believable numbers for pictures.
-    func fake() {
+    func fake(score s: Double = 0.37) {
         frozen = true
+        (score, load) = (s, Load.next(.idle, score: s))
         func wave(_ seed: Double, _ base: Double, _ amp: Double) -> [Double] {
             (0..<Self.length).map { i in
                 let x = Double(i)

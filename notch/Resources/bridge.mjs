@@ -49,6 +49,7 @@ try {
 // ---- Connection -------------------------------------------------------------------------------
 
 let client = null; // connected client, or null
+const batch = Math.min(5000, Math.max(50, Number(process.env.RP_BATCH) || 120)); // ms
 const topics = new Map(); // topic -> { release }, or null while disconnected
 
 /** Where Paseo listens, as a loopback address. Throws "notRunning" when it does not. */
@@ -154,7 +155,7 @@ function directory(name) {
     changed.clear();
     emit(name, { upsert, remove });
   };
-  const queue = () => { timer ??= setTimeout(flush, 120); };
+  const queue = () => { timer ??= setTimeout(flush, batch); };
   const handle = c[kind.observe](query);
   handle.subscribe({
     snapshot: async (first) => {

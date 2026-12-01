@@ -153,6 +153,7 @@ function changed(old, now) {
 function watch(scriptOnly) {
   ObjC.bindFunction('getppid', ['int', []]);
   const parent = $.getppid();
+  const pace = Math.min(5, Math.max(1, Number(ObjC.unwrap($.NSProcessInfo.processInfo.environment.objectForKey('RP_PACE'))) || 1));
   if (!scriptOnly && !loadMediaRemote()) { emit({ type: 'unavailable' }); $.exit(3); }
   let last; // undefined until the first report
   let art = null; // { key, controller, tries }
@@ -180,7 +181,7 @@ function watch(scriptOnly) {
       $.NSFileHandle.fileHandleWithStandardError.writeData($(String(error) + '\n').dataUsingEncoding($.NSUTF8StringEncoding));
       $.exit(1);
     }
-    pause(state ? 1 : 2);
+    pause((state ? 1 : 2) * pace);
   }
 }
 

@@ -6,7 +6,11 @@ struct Ears: View {
     var body: some View {
         let kind = state.ear
         HStack(spacing: 0) {
-            side(kind, left: true)
+            if state.model.settings.clock {
+                Clock(settings: state.model.settings).padding(.leading, EarKind.margin).frame(width: state.earWidth, height: state.notch.height, alignment: .leading)
+            } else {
+                side(kind, left: true)
+            }
             Color.clear.frame(width: state.notch.width)
             side(kind, left: false)
         }
@@ -18,19 +22,55 @@ struct Ears: View {
         ZStack {
             EarContent(kind: kind, left: left, model: state.model)
                 .id(kind)
-                .transition(state.plain ? .opacity : AnyTransition(.blurReplace).combined(with: .scale(scale: 0.8, anchor: left ? .trailing : .leading)))
+                .environment(\.besideClock, state.model.settings.clock && !left)
+                .transition(!state.rich ? .opacity : AnyTransition(.blurReplace).combined(with: .scale(scale: 0.8, anchor: left ? .trailing : .leading)))
         }
-        .frame(width: kind.width, height: state.notch.height)
+        .padding(.trailing, state.model.settings.clock ? EarKind.margin : 0)
+        .frame(width: state.earWidth, height: state.notch.height, alignment: state.model.settings.clock ? .trailing : .center)
         .environment(\.colorScheme, .dark) // always on black
     }
 }
 
+private struct BesideClockKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues {
+    /// The clock has the left ear, so the right one says it all.
+    var besideClock: Bool {
+        get { self[BesideClockKey.self] }
+        set { self[BesideClockKey.self] = newValue }
+    }
+}
+
+private struct Clock: View {
+    var settings: Settings
+    var body: some View {
+        TimelineView(.everyMinute) { t in
+            Text(settings.time(t.date)).font(.system(size: 12.5, weight: .semibold, design: .rounded)).monospacedDigit()
+                .foregroundStyle(.white.opacity(0.92)).fixedSize().contentTransition(.numericText())
+        }
+    }
+}
+
 private struct EarContent: View {
+    @Environment(\.besideClock) private var besideClock
     var kind: EarKind
     var left: Bool
     var model: AppModel
     var body: some View {
         switch kind {
+        case .recording where besideClock: RecorderEar(model: model)
+        case .music where besideClock:
+            HStack(spacing: 8) {
+                // without the room they bring along for standing alone
+                MusicEar(model: model).frame(width: 22)
+                MusicBars(model: model).frame(width: 22)
+            }
+        case .agents where besideClock:
+            HStack(spacing: 5) {
+                EarContent(kind: .agents, left: true, model: model)
+                EarContent(kind: .agents, left: false, model: model)
+            }
+            .environment(\.besideClock, false) // the two plain halves, not this again
+        case .stats where besideClock: Rings(cpu: model.stats.cpu, memory: model.stats.memory.fraction, outer: accent(0), inner: accent(1))
         case .recording: if left { RecorderEar(model: model) } else { RecorderBars(model: model) }
         case .music: if left { MusicEar(model: model) } else { MusicBars(model: model) }
         case .agents:
@@ -51,6 +91,32 @@ private struct EarContent: View {
     private func accent(_ i: Int) -> Color {
         let a = model.theme.accents
         return (a.indices.contains(i) ? a[i] : model.theme.accent).readable
+    }
+}
+
+/// Processor outside, memory inside, and the processor in numbers.
+private struct Rings: View {
+    var cpu, memory: Double
+    var outer, inner: Color
+    var body: some View {
+        let percent = Int((cpu * 100).rounded())
+        HStack(spacing: 5) {
+            Text("\(percent)").font(.system(size: 10.5, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(.white.opacity(0.88)).fixedSize().frame(width: 18, alignment: .trailing)
+            ZStack {
+                ring(cpu, outer, 16)
+                ring(memory, inner, 8.5)
+            }
+            .frame(width: 18, height: 18)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("CPU \(percent) percent, memory \(Int((memory * 100).rounded())) percent")
+    }
+    private func ring(_ v: Double, _ color: Color, _ size: CGFloat) -> some View {
+        ZStack {
+            Circle().stroke(.white.opacity(0.16), lineWidth: 2.4)
+            Circle().trim(from: 0, to: max(v, 0.02)).stroke(color, style: StrokeStyle(lineWidth: 2.4, lineCap: .round)).rotationEffect(.degrees(-90))
+        }
+        .frame(width: size, height: size)
     }
 }
 

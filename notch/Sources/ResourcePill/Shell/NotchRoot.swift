@@ -24,9 +24,9 @@ struct NotchRoot: View {
             // a shadow that is always there in the tree, so it can fade instead of appear
             shape.fill(.black)
                 .opacity(theme.glass && open ? 0 : 1)
-                .shadow(color: .black.opacity(state.phase == .closed ? 0 : 0.38), radius: open ? 22 : 12, y: open ? 10 : 5)
+                .shadow(color: .black.opacity(state.phase == .closed || state.model.settings.performance == .low ? 0 : 0.38), radius: state.rich && open ? 22 : 12, y: open ? 10 : 5)
             if open {
-                SheetSurface(theme: theme, shape: shape, strip: state.notch.height, still: still || state.plain, darkness: state.model.settings.glassTint)
+                SheetSurface(theme: theme, shape: shape, strip: state.notch.height, still: still || !state.rich, darkness: state.model.settings.glassTint)
                     .transition(.opacity.animation(.easeOut(duration: state.plain ? 0.15 : 0.12)))
             }
             contents
@@ -36,7 +36,7 @@ struct NotchRoot: View {
         }
         .frame(width: m.full.width, height: m.height)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .animation(state.openAnimation, value: state.ear) // the ears widen and narrow the shape
+        .animation(state.openAnimation, value: state.earWidth) // the ears widen and narrow the shape
         .environment(\.theme, theme)
         .environment(\.plainMotion, state.plain)
         .environment(\.colorScheme, theme.light ? .light : .dark)
@@ -47,20 +47,30 @@ struct NotchRoot: View {
         ZStack(alignment: .top) {
             switch state.phase {
             case .closed:
-                Ears(state: state).transition(.behind(state.plain, scale: 0.9, delay: 0.1))
+                VStack(spacing: 0) {
+                    Ears(state: state)
+                    if state.model.settings.loadStrip { LoadStrip(model: state.model, plain: state.plain).frame(width: state.metrics.width) }
+                }
+                .transition(.behind(state.plain, blur: state.rich, scale: 0.9, delay: 0.1))
             case .alert:
                 VStack(spacing: 0) {
                     Ears(state: state)
-                    if let a = state.alert { AlertView(alert: a, actions: actions, plain: state.plain) }
+                    if let a = state.alert, let at = a.chime {
+                        Button(action: actions.openAlert) {
+                            ChimeView(at: at, settings: state.model.settings, theme: state.model.theme, plain: state.plain, rich: state.rich, still: still)
+                        }
+                        .buttonStyle(.plain)
+                        .id(a.id)
+                    } else if let a = state.alert { AlertView(alert: a, actions: actions, plain: state.plain) }
                 }
-                .transition(.behind(state.plain, scale: 0.92, delay: 0.05))
+                .transition(.behind(state.plain, blur: state.rich, scale: 0.92, delay: 0.05))
             case .open:
                 VStack(spacing: 12) {
                     Header(state: state, actions: actions)
                     Pager(state: state)
                 }
                 .frame(width: NotchMetrics.openWidth)
-                .transition(.behind(state.plain, scale: 0.93, delay: 0.06))
+                .transition(.behind(state.plain, blur: state.rich, scale: 0.93, delay: 0.06))
             }
         }
     }
@@ -74,7 +84,7 @@ private struct Pager: View {
             PageView(model: state.model)
                 .frame(width: NotchMetrics.page.width, height: NotchMetrics.page.height)
                 .id(state.model.tab)
-                .transition(state.plain ? .opacity : .asymmetric(insertion: .page(x: 46 * state.model.tabDirection), removal: .page(x: -46 * state.model.tabDirection)))
+                .transition(state.plain ? .opacity : .asymmetric(insertion: .page(x: 46 * state.model.tabDirection, blur: state.rich), removal: .page(x: -46 * state.model.tabDirection, blur: state.rich)))
         }
         .frame(width: NotchMetrics.page.width, height: NotchMetrics.page.height)
         .animation(state.openAnimation, value: state.model.tab) // also when a page changes it
@@ -114,25 +124,27 @@ private struct Rim: View {
 private struct Behind: ViewModifier {
     var hidden: Bool
     var scale: CGFloat
+    var blur: Bool
     func body(content: Content) -> some View {
-        content.scaleEffect(hidden ? scale : 1, anchor: .top).blur(radius: hidden ? 10 : 0).opacity(hidden ? 0 : 1).offset(y: hidden ? -8 : 0)
+        content.scaleEffect(hidden ? scale : 1, anchor: .top).blur(radius: hidden && blur ? 10 : 0).opacity(hidden ? 0 : 1).offset(y: hidden ? -8 : 0)
     }
 }
 
 private struct Aside: ViewModifier {
     var x: CGFloat
     var hidden: Bool
+    var blur: Bool
     func body(content: Content) -> some View {
-        content.offset(x: hidden ? x : 0).blur(radius: hidden ? 8 : 0).opacity(hidden ? 0 : 1).scaleEffect(hidden ? 0.985 : 1)
+        content.offset(x: hidden ? x : 0).blur(radius: hidden && blur ? 8 : 0).opacity(hidden ? 0 : 1).scaleEffect(hidden ? 0.985 : 1)
     }
 }
 
 extension AnyTransition {
     /// Comes in just behind the growing shape, is gone before it has shrunk.
-    static func behind(_ plain: Bool, scale: CGFloat, delay: Double) -> AnyTransition {
+    static func behind(_ plain: Bool, blur: Bool, scale: CGFloat, delay: Double) -> AnyTransition {
         guard !plain else { return .opacity.animation(.easeOut(duration: 0.15)) }
-        let m = AnyTransition.modifier(active: Behind(hidden: true, scale: scale), identity: Behind(hidden: false, scale: scale))
+        let m = AnyTransition.modifier(active: Behind(hidden: true, scale: scale, blur: blur), identity: Behind(hidden: false, scale: scale, blur: blur))
         return .asymmetric(insertion: m.animation(.spring(duration: 0.38, bounce: 0.1).delay(delay)), removal: m.animation(.easeOut(duration: 0.16)))
     }
-    static func page(x: CGFloat) -> AnyTransition { .modifier(active: Aside(x: x, hidden: true), identity: Aside(x: x, hidden: false)) }
+    static func page(x: CGFloat, blur: Bool) -> AnyTransition { .modifier(active: Aside(x: x, hidden: true, blur: blur), identity: Aside(x: x, hidden: false, blur: blur)) }
 }

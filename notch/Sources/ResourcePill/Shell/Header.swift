@@ -28,11 +28,12 @@ struct Header: View {
                     .foregroundStyle(.white.opacity(0.9))
                     .contentTransition(state.plain ? .identity : .interpolate)
                     .id(state.model.tab)
-                    .transition(state.plain ? .opacity : AnyTransition(.blurReplace))
+                    .transition(!state.rich ? .opacity : AnyTransition(.blurReplace))
                 Spacer(minLength: 0)
                 TimelineView(.everyMinute) { t in
                     Text(state.model.settings.time(t.date)).font(.system(size: 12, weight: .medium, design: .rounded)).monospacedDigit().foregroundStyle(.white.opacity(0.68))
                 }
+                ModeButton(settings: state.model.settings)
                 PinButton(pinned: state.pinned, action: actions.pin)
             }
             .padding(.leading, 10)
@@ -81,6 +82,25 @@ private struct TabButton: View {
         .help(tab.title)
         .accessibilityLabel(tab.title + (badge ? ", has news" : ""))
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// Low, medium, high, round and round.
+private struct ModeButton: View {
+    var settings: Settings
+    @State private var hover = false
+    var body: some View {
+        Button { settings.performance = settings.performance.next } label: {
+            Image(systemName: settings.performance.symbol)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white.opacity(hover ? 0.95 : 0.55))
+                .frame(width: 24, height: 25)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(PressStyle())
+        .onHover { hover = $0 }
+        .help("Performance: \(settings.performance.title). Click for \(settings.performance.next.title).")
+        .accessibilityLabel("Performance \(settings.performance.title)")
     }
 }
 

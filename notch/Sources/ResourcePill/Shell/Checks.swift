@@ -12,6 +12,8 @@ import SwiftUI
         alerts()
         settings()
         themes()
+        modes()
+        clocks()
         StatsStore().selfCheck()
         Settings.store.removePersistentDomain(forName: "com.resourcepill.selfcheck")
         print("shell: all good")
@@ -22,6 +24,35 @@ import SwiftUI
         guard !ok else { return }
         print("FAILED: \(what)")
         exit(1)
+    }
+
+    private static func clocks() {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(identifier: "UTC")!
+        func at(_ h: Int, _ m: Int, _ s: Int = 0) -> Date { utc.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: h, minute: m, second: s))! }
+        check(ChimeTimes.half.next(after: at(9, 10), calendar: utc) == at(9, 30), "half past")
+        check(ChimeTimes.half.next(after: at(9, 30), calendar: utc) == at(10, 0), "on the half it is the next one")
+        check(ChimeTimes.hour.next(after: at(9, 29, 59), calendar: utc) == at(10, 0) && ChimeTimes.off.next(after: at(9, 0)) == nil, "hour, off")
+        var india = utc
+        india.timeZone = TimeZone(identifier: "Asia/Kolkata")! // half an hour off
+        check(ChimeTimes.hour.next(after: at(9, 10), calendar: india) == at(9, 30), "by the local clock")
+        check(Load.score(cpu: 0.1, gpu: 0.8, pressure: .normal) == 0.8 && Load.score(cpu: 0.1, gpu: nil, pressure: .critical) > 0.9, "the busiest part counts")
+        check(Load.next(.idle, score: 0.1) == .idle && Load.next(.idle, score: 0.4) == .medium && Load.next(.idle, score: 0.9) == .heavy, "levels")
+        check(Load.next(.medium, score: 0.25) == .medium && Load.next(.idle, score: 0.25) == .idle && Load.next(.heavy, score: 0.66) == .heavy && Load.next(.medium, score: 0.66) == .medium, "no flicker on an edge")
+        let notch = CGSize(width: 179, height: 32)
+        check(NotchMetrics.closed(notch: notch, ear: 52, strip: true, peek: false).height == 32 + LoadStrip.height, "room for the strip")
+    }
+
+    private static func modes() {
+        check(Performance.allCases.map(\.next) == [.medium, .high, .low], "modes go round")
+        let s = Settings()
+        check(s.performance == .medium, "medium to begin with")
+        s.performance = .low
+        check(Settings().performance == .low, "the mode is remembered")
+        // Only macOS's own idle clean-up is refused; anything else may quit the app.
+        check(Delegate.isIdleCleanup("/usr/libexec/linkd") && Delegate.isIdleCleanup("/System/Library/PrivateFrameworks/X.framework/linkd"), "idle clean-up")
+        check(!Delegate.isIdleCleanup("/tmp/linkd") && !Delegate.isIdleCleanup("/System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow") && !Delegate.isIdleCleanup(""), "others may quit it")
+        check(Delegate.path(of: getpid()).hasSuffix("/ResourcePill"), "finds who is asking")
     }
 
     private static func springs() {

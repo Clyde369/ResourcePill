@@ -33,10 +33,30 @@ import SwiftUI
             tab = .ask
         }
         stats.start()
-        music.start()
-        paseo.start()
         recorder.start()
+        pace(open: false)
     }
+
+    /// Fits everything to the chosen mode. In Low the music and Paseo helpers only run while needed.
+    func pace(open: Bool) {
+        let p = settings.performance
+        stats.every = p.stats
+        music.pace = p.musicPace
+        paseo.batch = p.paseoBatch
+        rest?.cancel()
+        if p.background || open || paseo.answering {
+            music.start()
+            paseo.start()
+        } else {
+            rest = after(resting ? 15 : 0) { [weak self] in
+                self?.music.stop()
+                self?.paseo.stop()
+            }
+        }
+        resting = true
+    }
+    @ObservationIgnored private var rest: Task<Void, Never>?
+    @ObservationIgnored private var resting = false
 
     func stop() {
         stats.stop()
@@ -72,6 +92,8 @@ struct NotchAlert: Identifiable, Equatable {
     var tab: NotchTab
     /// Stays until dismissed (e.g. an agent needs permission).
     var sticky = false
+    /// The hour or half-hour flourish.
+    var chime: Date?
 }
 
 /// Stores post alerts here; the shell shows them. A sticky one comes back after a passing one.
@@ -120,15 +142,33 @@ struct NotchAlert: Identifiable, Equatable {
 @MainActor final class Delegate: NSObject, NSApplicationDelegate {
     private var model: AppModel?
     private var shell: NotchShell?
+    private var chimer: Chimer?
     func applicationDidFinishLaunching(_: Notification) {
         if LiveTest.on { LiveTest.prepare() } // before anything reads the settings
         let model = AppModel()
         self.model = model
         NSApp.mainMenu = .editing
+        ProcessInfo.processInfo.disableAutomaticTermination("The notch is always on screen")
         model.start()
         let shell = NotchShell(model: model)
         self.shell = shell
+        chimer = Chimer(settings: model.settings)
         if LiveTest.on { LiveTest.run(shell, model) }
+    }
+    /// macOS asks apps it only met in the background to quit (30 s after typing in a text field here,
+    /// as it happens: its text intelligence looks in, and leaves). A notch is meant to stay.
+    /// Every other request to quit is honoured: yours, a log out, a shutdown, an update.
+    func applicationShouldTerminate(_: NSApplication) -> NSApplication.TerminateReply {
+        guard let e = NSAppleEventManager.shared().currentAppleEvent, e.eventID == kAEQuitApplication,
+              let pid = e.attributeDescriptor(forKeyword: AEKeyword(keySenderPIDAttr))?.int32Value else { return .terminateNow }
+        return Self.isIdleCleanup(Self.path(of: pid)) ? .terminateCancel : .terminateNow
+    }
+    nonisolated static func isIdleCleanup(_ path: String) -> Bool {
+        (path.hasPrefix("/System/") || path.hasPrefix("/usr/libexec/")) && path.hasSuffix("/linkd")
+    }
+    nonisolated static func path(of pid: Int32) -> String {
+        var buffer = [CChar](repeating: 0, count: 4096)
+        return proc_pidpath(pid, &buffer, 4096) > 0 ? String(cString: buffer) : ""
     }
     func applicationWillTerminate(_: Notification) { model?.stop() }
 }

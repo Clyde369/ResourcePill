@@ -188,7 +188,7 @@ struct MusicBars: View {
     var body: some View {
         if let now = model.music.now {
             let moving = now.isPlaying && visible && !reduceMotion
-            TimelineView(.animation(minimumInterval: 1 / 30, paused: !moving)) { timeline in
+            TimelineView(.animation(minimumInterval: model.settings.performance == .high ? 1 / 30 : 1 / 12, paused: !moving)) { timeline in
                 let t = timeline.date.timeIntervalSinceReferenceDate
                 HStack(spacing: 2.5) {
                     ForEach(0..<4, id: \.self) { bar in

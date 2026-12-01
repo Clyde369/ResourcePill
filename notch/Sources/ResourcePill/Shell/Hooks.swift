@@ -18,15 +18,19 @@ extension AppModel {
     /// Home's Record button.
     func toggleRecording() { tab = .recorder; recorder.toggleRecording() }
 
-    var theme: Theme { settings.theme.resolved(accent: settings.accent.map { Color(hex: $0) }, coverColors: coverColors) }
+    var theme: Theme {
+        var t = settings.theme.resolved(accent: settings.accent.map { Color(hex: $0) }, coverColors: coverColors)
+        if settings.performance == .low { t.glass = false } // the same solid colours Reduce Transparency gets
+        return t
+    }
 
     var earKind: EarKind {
         guard settings.ears else { return .none }
         for k in EarKind.choices where settings.earItems.contains(k) {
             switch k {
             case .recording: if isRecording { return k }
-            case .music: if isPlaying { return k }
-            case .agents: if runningAgents > 0 { return k }
+            case .music: if settings.performance.background, isPlaying { return k }
+            case .agents: if settings.performance.background, runningAgents > 0 { return k }
             case .stats: return k
             case .none: break
             }

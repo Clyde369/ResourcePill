@@ -32,12 +32,33 @@ import SwiftUI
         Fake.on = Fake(agents: 3)
         shot("closed-agents", state(.closed), size: small)
         Fake.on = Fake(playing: true, agents: 3)
+        model.music.preview(status: .ready, now: TrackReport(source: "remote", title: "Midnight Harbour", artist: "The Paper Lanterns", album: "Low Tide", duration: 237, elapsed: 83, rate: 1, timestamp: nil, playing: true, pid: 1, bundle: "com.apple.Music", parent: nil, name: "Music", commands: [0], shuffle: 1, repeat: 1).nowPlaying(), colors: Fake().cover)
         shot("closed-music", state(.closed), size: small)
         Fake.on = Fake(recording: true, playing: true)
+        model.recorder.showFake("live")
         shot("closed-recording", state(.closed), size: small)
+        model.settings.theme = Theme.named("frost")
+        shot("closed-recording-frost", state(.closed), size: small)
+        model.settings.theme = Theme.named("onyx")
+        model.recorder.showFake("list")
         model.settings.ears = false
         shot("closed-bare", state(.closed), size: small)
         model.settings.ears = true
+        Fake.on = Fake()
+        for (name, s) in [("idle", 0.08), ("medium", 0.48), ("heavy", 0.93)] {
+            model.stats.fake(score: s)
+            shot("load-\(name)", state(.closed), size: small)
+        }
+        model.stats.fake()
+        for (name, h, m) in [("hour", 15, 0), ("half", 15, 30)] {
+            let at = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: h, minute: m))!
+            let s = state(.alert, alert: NotchAlert(symbol: "clock", title: "Time", tab: .home, chime: at))
+            s.systemReduceMotion = false
+            shot("chime-\(name)", s, size: small)
+        }
+        model.settings.clock = false
+        shot("closed-noclock", state(.closed), size: small)
+        model.settings.clock = true
         Fake.on = Fake()
         let peek = state(.closed)
         peek.setPeek(true)
@@ -125,6 +146,7 @@ private struct Desktop: View {
     static func prepare() {
         Settings.store = UserDefaults(suiteName: suite)!
         Settings.store.removePersistentDomain(forName: suite)
+        if let p = env["NOTCH_TEST_PERF"] { Settings.store.set(p, forKey: "performance") }
         Fake.on = Fake()
     }
 
@@ -169,7 +191,15 @@ private struct Desktop: View {
             await wait(1)
             print("alert: phase \(shell.state.phase)")
             await wait(4)
+            do {
+                let meter = FrameMeter(shell.panel), c = cpu()
+                Chimer.post(.now)
+                await wait(3)
+                print("chime: \(meter.stop()), cpu \(Int((cpu() - c) * 1000)) ms, phase \(shell.state.phase)")
+                await wait(2)
+            }
             print("after 4 s: phase \(shell.state.phase), key window \(String(describing: NSApp.keyWindow)), app active \(NSApp.isActive), front app unchanged \(front == NSWorkspace.shared.frontmostApplication?.bundleIdentifier)")
+            await wait(Double(env["NOTCH_TEST_TAIL"] ?? "") ?? 0)
             NSApp.terminate(nil)
         }
     }

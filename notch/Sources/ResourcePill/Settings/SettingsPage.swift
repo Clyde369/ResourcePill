@@ -91,8 +91,13 @@ struct SettingsPage: View {
                 ToggleRow(title: "Trackpad tap", note: "A light tap you can feel when it opens.", on: $s.haptics)
                 SettingsRow(title: "Show on") { ScreenPicker(settings: s) }
             }
+            SettingsCard(title: "Always there") {
+                ToggleRow(title: "Time", note: "Beside the closed notch.", on: $s.clock)
+                ToggleRow(title: "Load strip", note: "Under the notch. Green is idle, amber is working, red is working hard.", on: $s.loadStrip)
+                SettingsRow(title: "Flourish", note: "A little light show as the time comes round.") { PillPicker(options: ChimeTimes.allCases.map { ($0, $0.title) }, value: $s.chime) }
+            }
             SettingsCard(title: "Beside the closed notch") {
-                ToggleRow(title: "Show ears", note: "Off: the closed notch is invisible.", on: $s.ears)
+                ToggleRow(title: "Show ears", note: "What is going on: recording, music, agents, the processor.", on: $s.ears)
                 if s.ears {
                     ForEach(EarKind.choices, id: \.self) { k in
                         ToggleRow(title: k.title, on: Binding(get: { s.earItems.contains(k) }, set: { if $0 { s.earItems.insert(k) } else { s.earItems.remove(k) } }))
@@ -111,6 +116,9 @@ struct SettingsPage: View {
                 ToggleRow(title: "Summarise recordings", note: "On this Mac. Downloads about 2.6 GB once.", on: $recorder.summaries)
             }
         case .general:
+            SettingsCard(title: "Performance") {
+                SettingsRow(title: "Mode", note: s.performance.note) { PillPicker(options: Performance.allCases.map { ($0, $0.title) }, value: $s.performance) }
+            }
             SettingsCard(title: "") {
                 ToggleRow(title: "Open at login", note: s.launchProblem ?? "", on: Binding(get: { s.launchAtLogin }, set: { s.setLaunchAtLogin($0) }))
                 SettingsRow(title: "Clock") { PillPicker(options: [(false, "12 hour"), (true, "24 hour")], value: $s.clock24) }

@@ -43,13 +43,28 @@ import SwiftUI
         launch()
     }
 
+    /// How much slower than usual it looks for changes.
+    var pace: Double {
+        get { helper.pace }
+        set {
+            guard helper.pace != newValue else { return }
+            helper.pace = newValue
+            if running { restartTask?.cancel(); launch() }
+        }
+    }
+
     func stop() {
+        guard running else { return }
         running = false
         for task in [restartTask, alertTask, reconcileTask, fallbackTask, colorTask] { task?.cancel() }
         observers.forEach { DistributedNotificationCenter.default().removeObserver($0) }
         observers = []
         helper.stop()
         volume.stop()
+        // what was playing is not known any more
+        report = nil
+        status = .loading
+        show()
     }
 
     func retry() {

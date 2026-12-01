@@ -166,7 +166,6 @@ private struct Bars: View {
 /// Beside the closed notch while recording: a dot and the time.
 struct RecorderEar: View {
     var model: AppModel
-    @Environment(\.theme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -180,7 +179,7 @@ struct RecorderEar: View {
                 Text(store.phase == .live ? RecorderStore.clockText(store.elapsed) : "…")
                     .font(.system(size: 12, weight: .semibold).monospacedDigit())
                     .contentTransition(.numericText())
-                    .foregroundStyle(theme.text)
+                    .foregroundStyle(.white.opacity(0.92)) // always on black, also with a light theme
             }
             .fixedSize()
             .accessibilityElement(children: .ignore)

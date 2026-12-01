@@ -5,6 +5,8 @@ import Foundation
     var onMessage: ((HelperMessage) -> Void)?
     /// The watcher ended by itself.
     var onExit: (() -> Void)?
+    /// How much slower than usual it looks; used from the next start.
+    var pace = 1.0
     private var process: Process?
 
     static var scriptURL: URL? {
@@ -31,6 +33,7 @@ import Foundation
     func start(scriptMode: Bool) -> Bool {
         stop()
         guard let process = Self.osascript(scriptMode ? ["watch", "script"] : ["watch"], scriptMode: scriptMode) else { return false }
+        process.environment?["RP_PACE"] = String(pace)
         let pipe = Pipe()
         process.standardOutput = pipe
         do { try process.run() } catch { return false }

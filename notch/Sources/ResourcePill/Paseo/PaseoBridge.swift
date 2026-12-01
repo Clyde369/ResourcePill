@@ -51,10 +51,11 @@ struct PaseoError: LocalizedError {
 
     var pid: Int32 { process.processIdentifier }
 
-    func start(script: URL) throws {
+    func start(script: URL, batch: Int) throws {
         let env = ProcessInfo.processInfo.environment
         var child = env.filter { ["HOME", "PATH", "TMPDIR", "USER", "LANG", "PASEO_HOME"].contains($0.key) }
         child["ELECTRON_RUN_AS_NODE"] = "1"
+        child["RP_BATCH"] = String(batch)
         child["PASEO_NODE_ENV"] = "production"
         child["PASEO_MODULES"] = Self.app.appending(path: "Contents/Resources/app.asar/node_modules").path
         process.executableURL = Self.helper
