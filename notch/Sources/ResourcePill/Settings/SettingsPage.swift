@@ -91,9 +91,10 @@ struct SettingsPage: View {
                 ToggleRow(title: "Trackpad tap", note: "A light tap you can feel when it opens.", on: $s.haptics)
                 SettingsRow(title: "Show on") { ScreenPicker(settings: s) }
             }
-            SettingsCard(title: "Always there") {
+            SettingsCard(title: "The closed notch") {
                 ToggleRow(title: "Time", note: "Beside the closed notch.", on: $s.clock)
                 ToggleRow(title: "Load strip", note: "Under the notch. Green is idle, amber is working, red is working hard.", on: $s.loadStrip)
+                ToggleRow(title: "Album colours", note: "While music plays, its cover's colours flow through the notch. Not in Low.", on: $s.albumFlow)
                 SettingsRow(title: "Flourish", note: "A little light show as the time comes round.") { PillPicker(options: ChimeTimes.allCases.map { ($0, $0.title) }, value: $s.chime) }
             }
             SettingsCard(title: "Beside the closed notch") {

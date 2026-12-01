@@ -27,6 +27,7 @@ import SwiftUI
     var earItems = Set(Settings.saved("earItems", EarKind.choices.map(\.rawValue)).compactMap(EarKind.init)) { didSet { put("earItems", earItems.map(\.rawValue).sorted()) } }
     var clock = Settings.saved("clock", true) { didSet { put("clock", clock) } }
     var loadStrip = Settings.saved("loadStrip", true) { didSet { put("loadStrip", loadStrip) } }
+    var albumFlow = Settings.saved("albumFlow", true) { didSet { put("albumFlow", albumFlow) } }
     var chime = ChimeTimes(rawValue: Settings.saved("chime", "")) ?? .half { didSet { put("chime", chime.rawValue) } }
     var openOnHover = Settings.saved("openOnHover", true) { didSet { put("openOnHover", openOnHover) } }
     var hoverDelay = Settings.saved("hoverDelay", 0.09) { didSet { put("hoverDelay", hoverDelay) } }

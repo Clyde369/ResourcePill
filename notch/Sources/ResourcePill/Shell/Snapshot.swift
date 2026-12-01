@@ -146,8 +146,10 @@ private struct Desktop: View {
     static func prepare() {
         Settings.store = UserDefaults(suiteName: suite)!
         Settings.store.removePersistentDomain(forName: suite)
+        if env["NOTCH_TEST_FLOW"] == "0" { Settings.store.set(false, forKey: "albumFlow") }
+        if env["NOTCH_TEST_EARS"] == "0" { Settings.store.set(false, forKey: "ears") }
         if let p = env["NOTCH_TEST_PERF"] { Settings.store.set(p, forKey: "performance") }
-        Fake.on = Fake()
+        Fake.on = Fake(playing: env["NOTCH_TEST_MUSIC"] == "1")
     }
 
     static func run(_ shell: NotchShell, _ model: AppModel) {
@@ -156,6 +158,22 @@ private struct Desktop: View {
                 try? await Task.sleep(for: .seconds(t))
                 Settings.store.removePersistentDomain(forName: suite)
                 NSApp.terminate(nil)
+            }
+        }
+        if env["NOTCH_TEST_MUSIC"] == "1" {
+            Task {
+                try? await Task.sleep(for: .seconds(3))
+                @MainActor func find(_ v: NSView?) -> FlowView? {
+                    if let f = v as? FlowView { return f }
+                    for s in v?.subviews ?? [] { if let f = find(s) { return f } }
+                    return nil
+                }
+                @MainActor func names(_ v: NSView?) -> [String] { v.map { [String(describing: type(of: $0))] + $0.subviews.flatMap { names($0) } } ?? [] }
+                print("bars on screen:", names(shell.panel.contentView).contains("BarsView"), "playing:", model.music.now?.isPlaying ?? false)
+                for _ in 0..<4 {
+                    print("flow", find(shell.panel.contentView)?.where ?? "not there")
+                    try? await Task.sleep(for: .seconds(1))
+                }
             }
         }
         guard env["NOTCH_TEST_SCRIPT"] == "1" else { return }

@@ -183,34 +183,70 @@ struct MusicBars: View {
     var model: AppModel
     @Environment(\.theme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var visible = false
+    @Environment(\.plainMotion) private var plain
 
     var body: some View {
         if let now = model.music.now {
-            let moving = now.isPlaying && visible && !reduceMotion
-            TimelineView(.animation(minimumInterval: model.settings.performance == .high ? 1 / 30 : 1 / 12, paused: !moving)) { timeline in
-                let t = timeline.date.timeIntervalSinceReferenceDate
-                HStack(spacing: 2.5) {
-                    ForEach(0..<4, id: \.self) { bar in
-                        Capsule().frame(width: 3, height: height(bar, t, playing: now.isPlaying))
+            let color = model.albumFlows ? Color.white.opacity(0.92) : model.music.dominantColors.first ?? theme.accent
+            Group {
+                if now.isPlaying && !reduceMotion && !plain {
+                    DancingBars(color: NSColor(color).usingColorSpace(.sRGB)?.cgColor ?? .white)
+                } else {
+                    HStack(spacing: 10.0 / 3) {
+                        ForEach([8, 14, 10, 6], id: \.self) { Capsule().fill(color).frame(width: 3, height: now.isPlaying ? $0 : 3) }
                     }
                 }
-                .frame(width: 22, height: 16)
             }
-            .foregroundStyle(model.music.dominantColors.first ?? theme.accent)
+            .frame(width: 22, height: 16)
             .frame(width: 32, height: 32)
-            .onAppear { visible = true }
-            .onDisappear { visible = false }
             .accessibilityElement()
             .accessibilityLabel(now.isPlaying ? "Playing" : "Paused")
         }
     }
+}
 
-    private func height(_ bar: Int, _ t: Double, playing: Bool) -> CGFloat {
-        if !playing { return 3 }
-        if reduceMotion { return [8, 14, 10, 6][bar] }
-        let speed = [7.1, 9.3, 8.2, 10.4][bar]
-        return 4 + 12 * abs(sin(t * speed * 0.55 + Double(bar) * 1.7) * 0.7 + sin(t * speed * 0.21) * 0.3)
+/// The bars move in macOS's compositor: the app does nothing per picture.
+private struct DancingBars: NSViewRepresentable {
+    var color: CGColor
+    func makeNSView(context: Context) -> BarsView { BarsView() }
+    func updateNSView(_ v: BarsView, context: Context) { v.color = color }
+}
+
+private final class BarsView: NSView {
+    private let bars = (0..<4).map { _ in CALayer() }
+    var color = CGColor.white { didSet { if color != oldValue { bars.forEach { $0.backgroundColor = color } } } }
+
+    override init(frame: NSRect) {
+        super.init(frame: NSRect(x: 0, y: 0, width: 22, height: 16))
+        wantsLayer = true
+        for (i, b) in bars.enumerated() {
+            b.bounds = CGRect(x: 0, y: 0, width: 3, height: 4)
+            b.position = CGPoint(x: 1.5 + CGFloat(i) * (19.0 / 3), y: 8)
+            b.cornerRadius = 1.5
+            b.backgroundColor = color
+            layer?.addSublayer(b)
+        }
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+    override func hitTest(_: NSPoint) -> NSView? { nil }
+
+    /// Layers lose their animations when they leave a window.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil else { return }
+        for (i, b) in bars.enumerated() {
+            let a = CAKeyframeAnimation(keyPath: "bounds.size.height")
+            // back to where it began, so that it goes round without a jump
+            let heights: [[Double]] = [[4, 13, 7, 16, 5, 11, 4], [7, 15, 5, 12, 16, 6, 7], [5, 10, 16, 6, 13, 8, 5], [4, 9, 5, 14, 7, 12, 4]]
+            a.values = heights[i].map { NSNumber(value: $0) }
+            // eased between heights (Core Animation's own cubic mode crashes here on macOS 27)
+            a.timingFunctions = heights[i].dropFirst().map { _ in CAMediaTimingFunction(name: .easeInEaseOut) }
+            a.duration = [1.9, 2.3, 2.1, 1.7][i]
+            a.repeatCount = .infinity
+            a.isRemovedOnCompletion = false
+            a.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
+            b.add(a, forKey: "dance")
+        }
     }
 }
 

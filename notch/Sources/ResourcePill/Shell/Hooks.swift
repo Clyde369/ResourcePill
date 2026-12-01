@@ -24,6 +24,9 @@ extension AppModel {
         return t
     }
 
+    /// The album's colours flow through the closed notch.
+    var albumFlows: Bool { settings.albumFlow && settings.performance.background && isPlaying && !coverColors.isEmpty }
+
     var earKind: EarKind {
         guard settings.ears else { return .none }
         for k in EarKind.choices where settings.earItems.contains(k) {

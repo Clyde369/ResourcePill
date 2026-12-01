@@ -25,6 +25,14 @@ struct NotchRoot: View {
             shape.fill(.black)
                 .opacity(theme.glass && open ? 0 : 1)
                 .shadow(color: .black.opacity(state.phase == .closed || state.model.settings.performance == .low ? 0 : 0.38), radius: state.rich && open ? 22 : 12, y: open ? 10 : 5)
+            if !open, state.model.albumFlows {
+                AlbumFlow(colors: state.model.coverColors, performance: state.model.settings.performance, still: still || state.plain)
+                    .frame(width: m.full.width, height: m.height)
+                    .clipShape(shape)
+                    // a little of it lights what is around, in High
+                    .shadow(color: state.rich ? state.model.coverColors[0].opacity(0.55) : .clear, radius: state.rich ? 9 : 0, y: 2)
+                    .transition(.opacity.animation(.easeInOut(duration: 0.9)))
+            }
             if open {
                 SheetSurface(theme: theme, shape: shape, strip: state.notch.height, still: still || !state.rich, darkness: state.model.settings.glassTint)
                     .transition(.opacity.animation(.easeOut(duration: state.plain ? 0.15 : 0.12)))
@@ -36,6 +44,7 @@ struct NotchRoot: View {
         }
         .frame(width: m.full.width, height: m.height)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .animation(.easeInOut(duration: 0.9), value: state.model.albumFlows)
         .animation(state.openAnimation, value: state.earWidth) // the ears widen and narrow the shape
         .environment(\.theme, theme)
         .environment(\.plainMotion, state.plain)

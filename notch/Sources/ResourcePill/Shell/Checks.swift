@@ -14,6 +14,7 @@ import SwiftUI
         themes()
         modes()
         clocks()
+        album()
         StatsStore().selfCheck()
         Settings.store.removePersistentDomain(forName: "com.resourcepill.selfcheck")
         print("shell: all good")
@@ -24,6 +25,25 @@ import SwiftUI
         guard !ok else { return }
         print("FAILED: \(what)")
         exit(1)
+    }
+
+    private static func album() {
+        for cover in [[Color(hex: 0xFFE24A)], [.white], [Color(hex: 0xF2F2F2), Color(hex: 0x00E5FF)], [Color(hex: 0xE0567F), Color(hex: 0x4F7BD9), Color(hex: 0xE8A04C)], [.black]] {
+            let p = AlbumFlow.palette(cover)
+            check(p.count >= 3, "enough colours to flow")
+            check(p.allSatisfy { $0.contrast(.white) >= 4.5 }, "white text reads on \(cover)")
+        }
+        check(AlbumFlow.palette([]).count == 3, "no cover, no crash")
+        // the colours are the cover's own: half red and half blue give a red and a blue
+        let art = NSImage(size: NSSize(width: 64, height: 64), flipped: false) { r in
+            NSColor(srgbRed: 0.85, green: 0.1, blue: 0.12, alpha: 1).setFill()
+            NSRect(x: 0, y: 0, width: 32, height: r.height).fill()
+            NSColor(srgbRed: 0.1, green: 0.2, blue: 0.9, alpha: 1).setFill()
+            NSRect(x: 32, y: 0, width: 32, height: r.height).fill()
+            return true
+        }
+        let own = AlbumFlow.palette(ArtworkColors.dominant(in: art.tiffRepresentation ?? Data()).map(\.color)).map(\.rgb)
+        check(own.contains { $0.0 > 2 * $0.1 && $0.0 > 2 * $0.2 } && own.contains { $0.2 > 2 * $0.0 && $0.2 > 1.5 * $0.1 }, "the cover's colours: \(own)")
     }
 
     private static func clocks() {
