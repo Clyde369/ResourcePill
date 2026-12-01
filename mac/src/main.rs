@@ -222,6 +222,7 @@ impl App {
         while let Some(e) = self.recorder.as_ref().and_then(|r| r.events.try_recv().ok()) {
             match e {
                 Ev::Status(s) => self.say(s),
+                Ev::Download(name, mb, total) => self.say(scribe::downloading(&name, mb, total)),
                 Ev::Live => {
                     if self.rec == Rec::Preparing {
                         self.set_rec(Rec::Live(Instant::now()));

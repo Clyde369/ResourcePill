@@ -1,0 +1,134 @@
+import AppKit
+import SwiftUI
+
+/// `ResourcePill --self-check`
+@MainActor enum ShellCheck {
+    static func run() {
+        Settings.store = UserDefaults(suiteName: "com.resourcepill.selfcheck")!
+        Settings.store.removePersistentDomain(forName: "com.resourcepill.selfcheck")
+        springs()
+        shape()
+        hits()
+        alerts()
+        settings()
+        themes()
+        StatsStore().selfCheck()
+        Settings.store.removePersistentDomain(forName: "com.resourcepill.selfcheck")
+        print("shell: all good")
+    }
+
+    /// `assert` is compiled out of release builds; these are not.
+    private static func check(_ ok: Bool, _ what: String) {
+        guard !ok else { return }
+        print("FAILED: \(what)")
+        exit(1)
+    }
+
+    private static func springs() {
+        for style in MotionStyle.allCases {
+            for speed in [0.6, 1, 1.6] {
+                for bounce in [0, 1, 1.5] {
+                    let s = style.spring(speed: speed, bounce: bounce)
+                    var top = 0.0
+                    for i in 0...600 { top = max(top, s.value(target: 1.0, time: Double(i) / 200)) }
+                    check(top < 1.22, "\(style) overshoots by \(top)")
+                    check(style == .calm || bounce == 0 ? top < 1.002 : top > 1, "\(style) bounce \(bounce): \(top)")
+                    check(abs(s.value(target: 1.0, time: 2.5) - 1) < 0.005, "\(style) at \(speed) does not settle")
+                    // the window has room for the overshoot
+                    let o = NotchMetrics.open(notch: CGSize(width: 179, height: 32))
+                    let c = NotchMetrics.canvas(notch: CGSize(width: 179, height: 32))
+                    let grown = o.full.width + (top - 1) * (o.full.width - 179)
+                    check(bounce > 1 || grown <= c.width, "\(style) \(bounce) overshoots the window: \(grown) > \(c.width)")
+                }
+            }
+        }
+        check(rubber(0, limit: 90) == 0 && rubber(9999, limit: 90) < 90 && rubber(-40, limit: 90) == -rubber(40, limit: 90), "rubber")
+    }
+
+    private static func shape() {
+        let r = CGRect(x: 0, y: 0, width: 300, height: 200)
+        let b = NotchShape(radius: 30, flare: 12).path(in: r).boundingRect
+        check(abs(b.minX) < 0.01 && abs(b.maxX - 300) < 0.01 && abs(b.minY) < 0.01 && abs(b.maxY - 200) < 0.01, "shape fills its frame: \(b)")
+        // squashed while it animates: never outside, never NaN
+        for (w, h, rad, f) in [(0.0, 0.0, 30.0, 12.0), (4, 2, 90, 90), (200, 1, 32, 14), (10, 300, 50, 50), (100, 100, -5, -5)] {
+            let p = NotchShape(radius: rad, flare: f).path(in: CGRect(x: 0, y: 0, width: w, height: h)).boundingRect
+            check(p.isNull || (p.minX >= -0.01 && p.maxX <= w + 0.01 && p.minY >= -0.01 && p.maxY <= h + 0.01 && p.width.isFinite), "squashed \(w)x\(h): \(p)")
+        }
+    }
+
+    private static func hits() {
+        let notch = CGSize(width: 179, height: 32)
+        let bare = NotchMetrics.closed(notch: notch, ear: 0, peek: false)
+        check(bare.full == notch && bare.flare == 0, "without ears it is exactly the notch")
+        check(bare.contains(CGPoint(x: 0, y: 0)) && bare.contains(CGPoint(x: 0, y: -1)) && bare.contains(CGPoint(x: 88, y: 10)), "in the notch")
+        check(!bare.contains(CGPoint(x: 91, y: 10)) && !bare.contains(CGPoint(x: 0, y: 33)) && !bare.contains(CGPoint(x: 89, y: 31.5)), "beside, under, in the round corner")
+        let open = NotchMetrics.open(notch: notch)
+        check(open.contains(CGPoint(x: 0, y: 200)) && open.contains(CGPoint(x: open.width / 2 - 1, y: 200)), "in the sheet")
+        check(!open.contains(CGPoint(x: open.width / 2 + 1, y: 200)), "beside the sheet")
+        check(!open.contains(CGPoint(x: open.width / 2 + 8, y: 12)), "under the flare")
+        check(open.contains(CGPoint(x: open.width / 2 + 8, y: 200), slack: 10), "slack")
+        check(!open.contains(CGPoint(x: open.width / 2 - 2, y: open.height - 2)), "corner")
+        let alert = NotchMetrics.alert(notch: notch, ear: 46)
+        check(alert.contains(CGPoint(x: 0, y: 80)) && !alert.contains(CGPoint(x: 0, y: 91)), "drop-down")
+        let c = NotchMetrics.canvas(notch: notch)
+        check(c.width > open.full.width && c.height > open.height, "window larger than the sheet")
+    }
+
+    private static func alerts() {
+        let c = AlertCenter.shared
+        let song = NotchAlert(symbol: "music.note", title: "Song", tab: .music)
+        let ask = NotchAlert(symbol: "hand.raised", title: "May I?", tab: .paseo, sticky: true)
+        c.post(ask)
+        c.post(song)
+        check(c.current == song, "a passing alert shows over a sticky one")
+        c.clear(song.id)
+        check(c.current == ask, "the sticky one comes back")
+        c.post(NotchAlert(symbol: "hand.raised", title: "May I?", tab: .paseo, sticky: true))
+        c.clear(c.current!.id)
+        check(c.current == nil, "the same question is not asked twice")
+    }
+
+    private static func settings() {
+        let s = Settings()
+        check(s.songAlerts && s.agentAlerts && s.ears && s.openOnHover, "defaults on")
+        check(Settings.fullOrder(["ask", "nonsense", "ask"]) == [.ask, .home, .music, .paseo, .recorder, .settings], "tab order survives new tabs")
+        s.hiddenTabs = [.music, .settings]
+        check(s.tabs == [.home, .paseo, .ask, .recorder, .settings], "settings cannot be hidden")
+        check(s.tab(after: .home, by: 1) == .paseo && s.tab(after: .settings, by: 1) == nil, "stepping")
+        s.tabOrder.swapAt(0, 1)
+        s.theme = Theme.named("frost")
+        s.accent = 0xFF5C8A
+        s.earItems = [.stats]
+        s.speed = 1.3
+        s.songAlerts = false
+        s.motion = .playful
+        let t = Settings()
+        check(t.tabOrder == s.tabOrder && t.theme.id == "frost" && t.accent == 0xFF5C8A && t.earItems == [.stats] && t.speed == 1.3 && !t.songAlerts && t.motion == .playful && t.hiddenTabs == s.hiddenTabs, "everything is remembered")
+        s.accent = nil
+        check(Settings().accent == nil, "back to the theme's accent")
+        s.clock24 = true
+        let d = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: 15, minute: 5))!
+        check(s.time(d) == "15:05", "24 h: \(s.time(d))")
+        s.clock24 = false
+        check(s.time(d) == "3:05", "12 h: \(s.time(d))")
+        let b = shortBytes(4_360_000)
+        check(b.value == "4.4" && b.unit == "MB" && shortBytes(999_600).unit == "MB" && shortBytes(0).value == "0", "bytes")
+    }
+
+    /// Text has to be readable on every theme, in the worst spot.
+    private static func themes() {
+        check(Set(Theme.all.map(\.id)).count == Theme.all.count && Theme.all.count >= 8, "themes")
+        for t in Theme.all {
+            // glass may show a pure white wallpaper: what is left of it under the thinnest scrim
+            let white = 1 - GlassFill.scrim(darkness: 0, clear: t.clear, contrast: false)
+            let grounds = t.glass ? [Color(red: white, green: white, blue: white)] : [t.base] + t.mesh.map { $0.mix(with: .black, by: 0.16, in: .device) } + t.gradient
+            for g in grounds {
+                let card = t.light ? g.mix(with: .white, by: 0.72, in: .device) : g.mix(with: .white, by: 0.075, in: .device)
+                let second = card.mix(with: t.text, by: t.glass ? 0.8 : t.light ? 0.68 : 0.64, in: .device)
+                check(t.text.contrast(card) >= 4.5, "\(t.name) text: \(t.text.contrast(card))")
+                check(second.contrast(card) >= 3.2, "\(t.name) secondary text: \(second.contrast(card))")
+            }
+            check(t.onAccent.contrast(t.accent) >= 3, "\(t.name) on accent: \(t.onAccent.contrast(t.accent))")
+        }
+    }
+}

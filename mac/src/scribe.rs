@@ -20,10 +20,30 @@ const NEEDED: [&str; 3] = ["vad", "voiceprint", "parakeet-v3"];
 
 pub enum Ev {
     Status(String),
+    Download(String, u64, u32), // model, megabytes so far, about how many in all
     Live,                 // recording has started
     Line(String, String), // who, text
     Saved(PathBuf),       // the transcript; the recorder has finished
     Failed(String),       // the recorder has finished
+}
+
+pub fn downloading(name: &str, mb: u64, total: u32) -> String {
+    format!("Downloading {name} (once) · {mb} of about {total} MB")
+}
+
+pub struct Options {
+    /// For tests: hear this wav file instead. No sound device is touched.
+    pub test_wav: Option<PathBuf>,
+    /// Where recordings go, if not the usual folder.
+    pub recordings: Option<PathBuf>,
+    /// What to say when macOS lets us record nothing.
+    pub denied: &'static str,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options { test_wav: None, recordings: None, denied: "No sound to record: allow ResourcePill under System Settings → Privacy & Security → Microphone" }
+    }
 }
 
 pub struct Recorder {
@@ -35,7 +55,17 @@ pub struct Recorder {
 
 impl Recorder {
     /// `wake` is called after every event so the window repaints.
+    #[allow(dead_code)] // the pill's way in; the headless helper passes options
     pub fn start(wake: impl Fn() + Send + 'static) -> Recorder {
+        Recorder::start_with(Options::default(), wake)
+    }
+
+    #[allow(dead_code)] // used by the headless helper
+    pub fn finished(&self) -> bool {
+        self.thread.as_ref().is_none_or(|t| t.is_finished())
+    }
+
+    pub fn start_with(options: Options, wake: impl Fn() + Send + 'static) -> Recorder {
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, events) = mpsc::channel();
         let level = Arc::new(AtomicU32::new(0));
@@ -45,7 +75,7 @@ impl Recorder {
                 let _ = tx.send(e);
                 wake();
             };
-            emit(match run(&s, &l, &emit) {
+            emit(match run(&options, &s, &l, &emit) {
                 Ok(p) => Ev::Saved(p),
                 Err(e) => Ev::Failed(e),
             });
@@ -77,7 +107,7 @@ fn home() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
 }
 
-fn models_dir() -> PathBuf {
+pub fn models_dir() -> PathBuf {
     home().join("Library/Application Support/ResourcePill/models")
 }
 
@@ -87,13 +117,18 @@ pub fn recordings_dir() -> PathBuf {
 
 // ---------- models ----------
 
+#[allow(dead_code)] // used by the headless helper
+pub fn installed(models: &Path) -> bool {
+    NEEDED.iter().all(|id| catalog::find(id).is_some_and(|m| models.join(id).join(m.marker).exists()))
+}
+
 fn sha256(p: &Path) -> Option<String> {
     let out = Command::new("/usr/bin/shasum").args(["-a", "256"]).arg(p).output().ok()?;
     Some(String::from_utf8_lossy(&out.stdout).split_whitespace().next()?.to_string())
 }
 
 /// Download one model with macOS's own curl (resumable), check it, and move it into place whole.
-fn install(m: &catalog::Model, models: &Path, stop: &AtomicBool, emit: &dyn Fn(Ev)) -> Result<(), String> {
+pub fn install(m: &catalog::Model, models: &Path, stop: &AtomicBool, emit: &dyn Fn(Ev)) -> Result<(), String> {
     let dir = models.join(m.id);
     if dir.join(m.marker).exists() {
         return Ok(());
@@ -124,7 +159,7 @@ fn install(m: &catalog::Model, models: &Path, stop: &AtomicBool, emit: &dyn Fn(E
                     break s;
                 }
                 let mb = fs::metadata(&part).map_or(0, |d| d.len() / 1_000_000);
-                emit(Ev::Status(format!("Downloading {} (once) · {mb} of about {} MB", m.name, m.size_mb)));
+                emit(Ev::Download(m.name.to_string(), mb, m.size_mb));
                 std::thread::sleep(Duration::from_millis(500));
             };
             if !status.success() {
@@ -382,6 +417,34 @@ fn device(src: Src) -> Option<cpal::Device> {
     if src == Src::Mac { host.default_output_device() } else { host.default_input_device() }
 }
 
+/// Rises at once, falls gently; both sources feed the one meter.
+fn meter(level: &AtomicU32, mono: &[f32]) {
+    let rms = (mono.iter().map(|x| x * x).sum::<f32>() / mono.len().max(1) as f32).sqrt();
+    let was = f32::from_bits(level.load(Ordering::Relaxed));
+    level.store((rms * 6.0).min(1.0).max(was * 0.9).to_bits(), Ordering::Relaxed);
+}
+
+/// The test input: a wav file played into the pipeline at its natural speed, as the Mac's sound.
+fn play(file: &Path, tx: mpsc::Sender<Chunk>, t0: Instant, level: Arc<AtomicU32>) -> Result<Arc<AtomicBool>, String> {
+    let wav = Wave::read(&file.to_string_lossy()).ok_or("Could not read the test wav")?;
+    let (rate, samples) = (wav.sample_rate() as u32, wav.samples().to_vec());
+    let quit = Arc::new(AtomicBool::new(false));
+    let q = quit.clone();
+    std::thread::spawn(move || {
+        for (i, c) in samples.chunks(rate as usize / 20).enumerate() {
+            let due = Duration::from_millis(50 * (i as u64 + 1));
+            std::thread::sleep(due.saturating_sub(t0.elapsed()));
+            if q.load(Ordering::Relaxed) {
+                return;
+            }
+            meter(&level, c);
+            let _ = tx.send(Chunk { src: Src::Mac, rate, end: t0.elapsed().as_secs_f64(), mono: c.to_vec() });
+        }
+        level.store(0f32.to_bits(), Ordering::Relaxed);
+    });
+    Ok(quit)
+}
+
 /// cpal records an output-only device through a CoreAudio tap, i.e. what it is playing.
 fn open(src: Src, tx: mpsc::Sender<Chunk>, t0: Instant, broken: Arc<AtomicBool>, level: Arc<AtomicU32>) -> Result<cpal::Stream, String> {
     let d = device(src).ok_or("no device")?;
@@ -401,10 +464,7 @@ fn open(src: Src, tx: mpsc::Sender<Chunk>, t0: Instant, broken: Arc<AtomicBool>,
             cfg,
             move |data, _| {
                 let mono: Vec<f32> = data.chunks(ch).map(|f| f.iter().sum::<f32>() / ch as f32).collect();
-                let rms = (mono.iter().map(|x| x * x).sum::<f32>() / mono.len().max(1) as f32).sqrt();
-                // rises at once, falls gently; both sources feed the one meter
-                let was = f32::from_bits(level.load(Ordering::Relaxed));
-                level.store((rms * 6.0).min(1.0).max(was * 0.9).to_bits(), Ordering::Relaxed);
+                meter(&level, &mono);
                 let _ = tx.send(Chunk { src, rate, end: t0.elapsed().as_secs_f64(), mono });
             },
             move |_| broken.store(true, Ordering::Relaxed),
@@ -430,7 +490,7 @@ fn devices() -> [Option<String>; 2] {
     [Src::Mac, Src::Mic].map(|s| device(s)?.id().ok().map(|i| i.id().to_string()))
 }
 
-fn run(stop: &AtomicBool, level: &Arc<AtomicU32>, emit: &dyn Fn(Ev)) -> Result<PathBuf, String> {
+fn run(options: &Options, stop: &AtomicBool, level: &Arc<AtomicU32>, emit: &dyn Fn(Ev)) -> Result<PathBuf, String> {
     let models = models_dir();
     for id in NEEDED {
         install(catalog::find(id).ok_or("unknown model")?, &models, stop, emit)?;
@@ -439,8 +499,13 @@ fn run(stop: &AtomicBool, level: &Arc<AtomicU32>, emit: &dyn Fn(Ev)) -> Result<P
         return Err("Cancelled".into());
     }
     let now = chrono::Local::now();
-    let dir = recordings_dir().join(now.format("%Y-%m-%d %H.%M.%S").to_string());
+    let dir = options.recordings.clone().unwrap_or_else(recordings_dir).join(now.format("%Y-%m-%d %H.%M.%S").to_string());
     fs::create_dir_all(&dir).map_err(|e| format!("Cannot save to {}: {e}", dir.display()))?;
+    #[cfg(unix)] // what was said is nobody else's business; a private folder covers every file in it
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).map_err(|e| format!("Cannot save to {}: {e}", dir.display()))?;
+    }
     let file = dir.join("transcript.md");
     let head = format!("# Transcript\n\nRecorded {} · speech model: Parakeet TDT v3, on this Mac\n\n", now.format("%Y-%m-%d %H:%M"));
     let save_err = |e: std::io::Error| format!("Cannot save the transcript: {e}");
@@ -450,11 +515,19 @@ fn run(stop: &AtomicBool, level: &Arc<AtomicU32>, emit: &dyn Fn(Ev)) -> Result<P
     let t0 = Instant::now();
     let (tx, rx) = mpsc::channel();
     let broken = Arc::new(AtomicBool::new(false));
-    let mut in_use = devices();
+    let real = options.test_wav.is_none();
+    let mut in_use = if real { devices() } else { [None, None] };
     emit(Ev::Live);
-    let mut streams = open_all(&tx, t0, &broken, level, emit);
-    if streams.is_empty() {
-        return Err("No sound to record: allow ResourcePill under System Settings → Privacy & Security → Microphone".into());
+    let mut test = None;
+    let mut streams = Vec::new();
+    match &options.test_wav {
+        Some(wav) => test = Some(play(wav, tx.clone(), t0, level.clone())?),
+        None => {
+            streams = open_all(&tx, t0, &broken, level, emit);
+            if streams.is_empty() {
+                return Err(options.denied.into());
+            }
+        }
     }
     let mut w = Writer::new(&models)?;
     let mut mac = Track::new(&models)?;
@@ -469,12 +542,15 @@ fn run(stop: &AtomicBool, level: &Arc<AtomicU32>, emit: &dyn Fn(Ev)) -> Result<P
         }
         Ok(())
     };
-    let (mut mic_heard, mut mic_warned) = (false, false);
+    let (mut mic_heard, mut mic_warned) = (false, !real);
     let mut checked = Instant::now();
     loop {
         let stopping = stop.load(Ordering::Relaxed);
         if stopping {
             streams.clear(); // no more audio; finish what is queued
+            if let Some(quit) = &test {
+                quit.store(true, Ordering::Relaxed);
+            }
         }
         let t = match rx.recv_timeout(Duration::from_millis(if stopping { 0 } else { 200 })) {
             Ok(Chunk { src, rate, end, mono }) => {
@@ -495,7 +571,7 @@ fn run(stop: &AtomicBool, level: &Arc<AtomicU32>, emit: &dyn Fn(Ev)) -> Result<P
             mic_warned = true;
             emit(Ev::Status("The microphone is silent: check System Settings → Privacy & Security → Microphone".into()));
         }
-        if !stopping && checked.elapsed() > Duration::from_secs(2) {
+        if real && !stopping && checked.elapsed() > Duration::from_secs(2) {
             checked = Instant::now();
             let now = devices();
             if broken.swap(false, Ordering::Relaxed) || now != in_use {

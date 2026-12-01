@@ -9,12 +9,18 @@ description = "ResourcePill for macOS: stats pill and meeting transcription"
 name = "ResourcePill"
 path = "src/main.rs"
 
+# headless: the recorder and summaries for the SwiftUI notch app (JSON lines on stdin/stdout)
+[[bin]]
+name = "recorder"
+path = "src/recorder.rs"
+
 [dependencies]
 eframe = "0.37"
 sysinfo = "0.40"
 chrono = "0.4"
 cpal = "0.18.2"
 tray-icon = "0.27.0"
+serde_json = "1"
 
 [profile.release]
 opt-level = 3

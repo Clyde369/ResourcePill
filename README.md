@@ -1,18 +1,71 @@
 # Peter the Pill (ResourcePill)
 
-A tiny, always-on-top pill for Windows, written in Rust (Win32 + Direct2D, no web runtime).
-It shows CPU, RAM, GPU, disk and network, controls your music and volume, and records and transcribes meetings on your own PC.
+A tiny, always-on-top pill for Windows, and a notch for Mac. It shows your system stats, controls your music, and records and transcribes meetings on your own computer.
 
 ![Glass pill with clock](docs/glass-pill.png)
 
-**[Download ResourcePill.exe](https://github.com/Clyde369/ResourcePill/releases/latest)**: one file, nothing to install.
+## Install
 
-## How it works
+| | Windows | Mac |
+|---|---|---|
+| **How** | Download one file | Build it with one command |
+| **Needs** | Windows 10 or 11 (64-bit) | macOS 26 or newer; tested on Apple Silicon |
+| **Jump to** | [Windows](#install-on-windows) | [Mac](#install-on-mac) |
+
+### Install on Windows
+
+1. Download **ResourcePill.exe** from the **[latest release](https://github.com/Clyde369/ResourcePill/releases/latest)** (under **Assets**).
+2. Double-click it. There is nothing else to install.
+3. If Windows SmartScreen warns about an unknown app, click **More info → Run anyway**.
+
+Everything it needs is inside that file and unpacks itself to `%LOCALAPPDATA%\ResourcePill` the first time. It then updates itself.
+
+**Close it:** `ResourcePill.exe --quit`. **Uninstall:** close it, then delete the exe and `%LOCALAPPDATA%\ResourcePill`. Your recordings in `Documents\ResourcePill` stay.
+
+### Install on Mac
+
+There is no download for Mac yet, so your Mac builds it. This needs an internet connection and a few minutes the first time. Open **Terminal** and do these in order:
+
+1. **Apple's command line tools** (skip if you have them; Xcode itself is not needed):
+   ```sh
+   xcode-select --install
+   ```
+   Wait for the installer window to finish.
+2. **Rust** (skip if `cargo --version` works):
+   ```sh
+   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+   . "$HOME/.cargo/env"
+   ```
+3. **Get the code and build it:**
+   ```sh
+   git clone -b mac-notch-native https://github.com/Clyde369/ResourcePill.git ResourcePill-mac
+   cd ResourcePill-mac/notch
+   ./run.sh --no-open
+   ```
+4. **Put it in Applications and open it:**
+   ```sh
+   pkill -x ResourcePill; sleep 2
+   rm -rf /Applications/ResourcePill.app
+   cp -R target/ResourcePill.app /Applications/
+   open /Applications/ResourcePill.app
+   ```
+   The first line closes an older copy if one is running.
+
+Point at the notch to open it, or press `Ctrl+Option+N`. macOS asks for the microphone, system audio and the Documents folder the first time you record; allow them.
+
+- **First recording** downloads about 560 MB of speech models, once. **The first summary** downloads about 2.6 GB, once. Transcripts and summaries are made on your Mac.
+- **Start at login:** Settings → General → Open at login.
+- **Paseo, Claude and GPT (optional):** install [Paseo](https://paseo.sh) and sign in to Claude or Codex there. The Paseo and Ask pages then work; no API keys. What you send on those pages goes to that provider.
+- **Update:** in `ResourcePill-mac`, run `git pull`, then steps 3 (from `cd`) and 4 again. macOS may ask for the permissions again.
+- **Quit:** Settings → General → Quit. **Uninstall:** quit, then delete `/Applications/ResourcePill.app` and `~/Library/Application Support/ResourcePill` (the models). Your recordings in `Documents/ResourcePill` stay.
+
+The rest of this page describes the Windows app.
+
+## How it works on Windows
 
 ### 1. Install
 
-Download the exe and double-click it. Windows SmartScreen may warn about an unknown app: click **More info → Run anyway**.
-Everything it needs is inside that one file and unpacks itself to `%LOCALAPPDATA%\ResourcePill` on first run.
+See [Install on Windows](#install-on-windows).
 
 ### 2. First launch: it gets transcription ready by itself
 
@@ -98,7 +151,7 @@ The files are also in your recordings folder (default `Documents\ResourcePill\Re
 - **Admin mode** (settings) adds CPU and SATA temperatures. It asks for administrator rights once, then starts at login through a scheduled task.
 - `ResourcePill.exe --quit` closes a running copy.
 
-## Build
+## Build on Windows
 
 Requires Rust (MSVC toolchain) on Windows 10/11.
 
