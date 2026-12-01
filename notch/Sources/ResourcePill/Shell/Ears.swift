@@ -7,7 +7,7 @@ struct Ears: View {
         let kind = state.ear
         HStack(spacing: 0) {
             if state.model.settings.clock {
-                Clock(settings: state.model.settings).padding(.leading, EarKind.margin).frame(width: state.earWidth, height: state.notch.height, alignment: .leading)
+                Clock(settings: state.model.settings).modifier(AlbumPill(on: pills)).padding(.leading, EarKind.margin).frame(width: state.earWidth, height: state.notch.height, alignment: .leading)
             } else {
                 side(kind, left: true)
             }
@@ -18,9 +18,13 @@ struct Ears: View {
         .animation(state.openAnimation, value: kind)
     }
 
+    /// In the drop-down the whole ground is dark already.
+    private var pills: Bool { state.model.albumFlows && state.phase == .closed }
+
     private func side(_ kind: EarKind, left: Bool) -> some View {
         ZStack {
             EarContent(kind: kind, left: left, model: state.model)
+                .modifier(AlbumPill(on: pills && kind != .none))
                 .id(kind)
                 .environment(\.besideClock, state.model.settings.clock && !left)
                 .transition(!state.rich ? .opacity : AnyTransition(.blurReplace).combined(with: .scale(scale: 0.8, anchor: left ? .trailing : .leading)))

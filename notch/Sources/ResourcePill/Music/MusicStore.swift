@@ -11,6 +11,8 @@ import SwiftUI
     private(set) var now: NowPlaying?
     /// From the cover, most common first. Empty without artwork.
     private(set) var dominantColors: [Color] = []
+    /// All the cover's colours as they are, white and black too: for the flow.
+    private(set) var coverPalette: [Color] = []
     let volume = SystemVolume()
 
     @ObservationIgnored private let helper = NowPlayingHelper()
@@ -30,7 +32,7 @@ import SwiftUI
     @ObservationIgnored private var apps: [String: (name: String, icon: NSImage?)] = [:]
     /// Latest cover, and what it belongs to.
     @ObservationIgnored private var cover: (title: String, pid: Int32, album: String, artist: String, image: NSImage)?
-    @ObservationIgnored private var colorCache: [Data: [ArtworkColors.RGB]] = [:]
+    @ObservationIgnored private var colorCache: [Data: (main: [ArtworkColors.RGB], all: [ArtworkColors.RGB])] = [:]
     @ObservationIgnored private var colorTask: Task<Void, Never>?
 
     func start() {
@@ -186,7 +188,7 @@ import SwiftUI
     private func show() {
         guard let report else {
             now = nil
-            dominantColors = []
+            (dominantColors, coverPalette) = ([], [])
             return
         }
         var next = report.nowPlaying(received: received)
@@ -197,7 +199,7 @@ import SwiftUI
         if let cover, cover.pid == next.pid, cover.title == next.title || (!next.album.isEmpty && cover.album == next.album && cover.artist == next.artist) {
             next.artwork = cover.image
         }
-        if next.artwork == nil && next.trackID != now?.trackID { dominantColors = [] }
+        if next.artwork == nil && next.trackID != now?.trackID { (dominantColors, coverPalette) = ([], []) }
         now = next
     }
 
@@ -219,15 +221,15 @@ import SwiftUI
     private func colors(for data: Data) {
         colorTask?.cancel()
         if let known = colorCache[data] {
-            dominantColors = known.map(\.color)
+            (dominantColors, coverPalette) = (known.main.map(\.color), known.all.map(\.color))
             return
         }
         colorTask = Task { [weak self] in
-            let found = await Task.detached(priority: .utility) { ArtworkColors.dominant(in: data) }.value
+            let found = await Task.detached(priority: .utility) { (main: ArtworkColors.dominant(in: data), all: ArtworkColors.named(in: data)) }.value
             guard let self, !Task.isCancelled else { return }
             if colorCache.count >= 8 { colorCache = [:] }
             colorCache[data] = found
-            if now?.artwork != nil { dominantColors = found.map(\.color) }
+            if now?.artwork != nil { (dominantColors, coverPalette) = (found.main.map(\.color), found.all.map(\.color)) }
         }
     }
 
@@ -276,7 +278,7 @@ import SwiftUI
     func preview(status: Status, now: NowPlaying?, colors: [Color] = [], volume level: Double? = 0.6) {
         self.status = status
         self.now = now
-        dominantColors = colors
+        (dominantColors, coverPalette) = (colors, colors)
         volume.preview(level: level)
     }
 }

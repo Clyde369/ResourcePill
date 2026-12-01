@@ -14,18 +14,21 @@ extension AppModel {
         return waiting > 0 ? "\(running), \(waiting) waiting for you" : running
     }
     /// The playing song's cover, most important colour first; empty when there is none.
+    var coverPalette: [Color] { Fake.on?.cover ?? music.coverPalette }
     var coverColors: [Color] { Fake.on?.cover ?? music.dominantColors }
     /// Home's Record button.
     func toggleRecording() { tab = .recorder; recorder.toggleRecording() }
 
     var theme: Theme {
         var t = settings.theme.resolved(accent: settings.accent.map { Color(hex: $0) }, coverColors: coverColors)
+        // over the album's colours everything is drawn for a dark ground, in the cover's accent
+        if albumFlows { t = Theme.named("cover").resolved(accent: settings.accent.map { Color(hex: $0) }, coverColors: coverColors) }
         if settings.performance == .low { t.glass = false } // the same solid colours Reduce Transparency gets
         return t
     }
 
     /// The album's colours flow through the closed notch.
-    var albumFlows: Bool { settings.albumFlow && settings.performance.background && isPlaying && !coverColors.isEmpty }
+    var albumFlows: Bool { settings.albumFlow && settings.performance.background && isPlaying && !coverPalette.isEmpty }
 
     var earKind: EarKind {
         guard settings.ears else { return .none }

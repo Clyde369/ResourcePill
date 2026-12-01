@@ -28,22 +28,31 @@ import SwiftUI
     }
 
     private static func album() {
-        for cover in [[Color(hex: 0xFFE24A)], [.white], [Color(hex: 0xF2F2F2), Color(hex: 0x00E5FF)], [Color(hex: 0xE0567F), Color(hex: 0x4F7BD9), Color(hex: 0xE8A04C)], [.black]] {
-            let p = AlbumFlow.palette(cover)
-            check(p.count >= 3, "enough colours to flow")
-            check(p.allSatisfy { $0.contrast(.white) >= 4.5 }, "white text reads on \(cover)")
-        }
+        for cover in [[Color(hex: 0xFFE24A)], [.white], [.white, .black], [.black]] { check(AlbumFlow.palette(cover).count >= 3, "enough colours to flow") }
         check(AlbumFlow.palette([]).count == 3, "no cover, no crash")
-        // the colours are the cover's own: half red and half blue give a red and a blue
-        let art = NSImage(size: NSSize(width: 64, height: 64), flipped: false) { r in
-            NSColor(srgbRed: 0.85, green: 0.1, blue: 0.12, alpha: 1).setFill()
-            NSRect(x: 0, y: 0, width: 32, height: r.height).fill()
-            NSColor(srgbRed: 0.1, green: 0.2, blue: 0.9, alpha: 1).setFill()
-            NSRect(x: 32, y: 0, width: 32, height: r.height).fill()
+        let four: [Color] = [Color(hex: 0xD31A21), Color(hex: 0xFFD41A), .white, Color(hex: 0x0E0E0E)]
+        let dots = AlbumFlow.colors(four)
+        check(AlbumFlow.base(four) == four[3] && dots.count == Blob.all.count && four.prefix(3).allSatisfy { c in dots.contains(c) } && !dots.contains(four[3]), "every colour has a circle, the darkest is the ground")
+        check(AlbumFlow.colors(AlbumFlow.palette([.black])).count == Blob.all.count, "a black cover")
+        // white text stays readable over pure white artwork: on a page, its cards and quiet text, and on the closed notch
+        let page = Color.white.mix(with: .black, by: 1 - AlbumGround.left, in: .device)
+        let card = page.mix(with: .white, by: 0.075, in: .device)
+        check(card.contrast(.white) >= 4.5 && card.contrast(card.mix(with: .white, by: 0.64, in: .device)) >= 3, "pages read: \(card.contrast(.white))")
+        check(Color.white.mix(with: .black, by: AlbumPill.darkness, in: .device).contrast(.white) >= 4.5, "the clock reads")
+        // a white cover with red, black and a little yellow gives exactly those
+        let art = NSImage(size: NSSize(width: 100, height: 100), flipped: false) { _ in
+            for (c, r) in [(NSColor.white, NSRect(x: 0, y: 0, width: 100, height: 100)), (NSColor(srgbRed: 0.83, green: 0.1, blue: 0.13, alpha: 1), NSRect(x: 0, y: 0, width: 35, height: 60)),
+                           (NSColor(srgbRed: 0.06, green: 0.06, blue: 0.06, alpha: 1), NSRect(x: 40, y: 0, width: 30, height: 60)), (NSColor(srgbRed: 1, green: 0.83, blue: 0.1, alpha: 1), NSRect(x: 80, y: 0, width: 18, height: 22))] {
+                c.setFill()
+                r.fill()
+            }
             return true
         }
-        let own = AlbumFlow.palette(ArtworkColors.dominant(in: art.tiffRepresentation ?? Data()).map(\.color)).map(\.rgb)
-        check(own.contains { $0.0 > 2 * $0.1 && $0.0 > 2 * $0.2 } && own.contains { $0.2 > 2 * $0.0 && $0.2 > 1.5 * $0.1 }, "the cover's colours: \(own)")
+        let own = ArtworkColors.named(in: art.tiffRepresentation ?? Data())
+        check(own.contains { $0.r > 0.7 && $0.g < 0.3 && $0.b < 0.3 }, "red: \(own)")
+        check(own.contains { $0.r > 0.85 && $0.g > 0.65 && $0.b < 0.4 }, "yellow: \(own)")
+        check(own.contains { min($0.r, $0.g, $0.b) > 0.9 } && own.contains { max($0.r, $0.g, $0.b) < 0.15 } && own.count == 4, "white and black: \(own)")
+        check(ArtworkColors.named(in: Data("x".utf8)).isEmpty, "bad artwork")
     }
 
     private static func clocks() {
@@ -67,6 +76,8 @@ import SwiftUI
         check(Performance.allCases.map(\.next) == [.medium, .high, .low], "modes go round")
         let s = Settings()
         check(s.performance == .medium, "medium to begin with")
+        s.albumStyle = .bands
+        check(Settings().albumStyle == .bands, "the gradient is remembered")
         s.performance = .low
         check(Settings().performance == .low, "the mode is remembered")
         // Only macOS's own idle clean-up is refused; anything else may quit the app.

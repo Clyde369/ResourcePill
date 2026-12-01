@@ -41,6 +41,14 @@ import SwiftUI
         shot("closed-recording-frost", state(.closed), size: small)
         model.settings.theme = Theme.named("onyx")
         model.recorder.showFake("list")
+        Fake.on = Fake(playing: true, cover: [Color(hex: 0xD31A21), Color(hex: 0xFFD41A), .white, Color(hex: 0x0E0E0E)])
+        shot("flow-closed", state(.closed), size: small)
+        shot("flow-alert", state(.alert, alert: NotchAlert(symbol: "music.note", tint: .white, title: "Midnight Harbour", detail: "The Paper Lanterns", tab: .music)), size: small)
+        shot("flow-open", state(.open))
+        model.settings.albumStyle = .bands
+        shot("flow-closed-bands", state(.closed), size: small)
+        shot("flow-open-bands", state(.open))
+        model.settings.albumStyle = .circles
         model.settings.ears = false
         shot("closed-bare", state(.closed), size: small)
         model.settings.ears = true
@@ -146,6 +154,7 @@ private struct Desktop: View {
     static func prepare() {
         Settings.store = UserDefaults(suiteName: suite)!
         Settings.store.removePersistentDomain(forName: suite)
+        if let s = env["NOTCH_TEST_STYLE"] { Settings.store.set(s, forKey: "albumStyle") }
         if env["NOTCH_TEST_FLOW"] == "0" { Settings.store.set(false, forKey: "albumFlow") }
         if env["NOTCH_TEST_EARS"] == "0" { Settings.store.set(false, forKey: "ears") }
         if let p = env["NOTCH_TEST_PERF"] { Settings.store.set(p, forKey: "performance") }

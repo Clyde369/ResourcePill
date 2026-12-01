@@ -28,6 +28,7 @@ import SwiftUI
     var clock = Settings.saved("clock", true) { didSet { put("clock", clock) } }
     var loadStrip = Settings.saved("loadStrip", true) { didSet { put("loadStrip", loadStrip) } }
     var albumFlow = Settings.saved("albumFlow", true) { didSet { put("albumFlow", albumFlow) } }
+    var albumStyle = AlbumStyle(rawValue: Settings.saved("albumStyle", "")) ?? .circles { didSet { put("albumStyle", albumStyle.rawValue) } }
     var chime = ChimeTimes(rawValue: Settings.saved("chime", "")) ?? .half { didSet { put("chime", chime.rawValue) } }
     var openOnHover = Settings.saved("openOnHover", true) { didSet { put("openOnHover", openOnHover) } }
     var hoverDelay = Settings.saved("hoverDelay", 0.09) { didSet { put("hoverDelay", hoverDelay) } }

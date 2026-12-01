@@ -44,6 +44,8 @@ struct LoadStrip: View {
     var body: some View {
         let load = model.stats.load, score = model.stats.score
         GeometryReader { g in
+            // on the album's colours it needs a track to be seen
+            if model.albumFlows { Capsule().fill(.black.opacity(0.72)).frame(height: 4.5).frame(maxWidth: .infinity, maxHeight: .infinity) }
             Capsule().fill(load.color)
                 .frame(width: max(18, g.size.width * score), height: 2.5)
                 .shadow(color: load.color.opacity(model.settings.performance == .high ? 0.9 : 0), radius: 3)
