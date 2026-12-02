@@ -114,8 +114,16 @@ struct SettingsPage: View {
                 ToggleRow(title: "Live captions", note: "What is being said while recording.", on: $recorder.captions)
                 ToggleRow(title: "Agents", note: "When one finishes or fails. Requests for you always show.", on: $s.agentAlerts)
             }
+            SettingsCard(title: "Slack") {
+                ToggleRow(title: "Messages", note: "Direct messages and mentions of you.", on: $s.slackAlerts)
+                if s.slackAlerts {
+                    ToggleRow(title: "Show the words", note: "Off: only who wrote, and where.", on: $s.slackPreviews)
+                    ToggleRow(title: "Every channel message", on: $s.slackAllAlerts)
+                }
+            }
             SettingsCard(title: "Meetings") {
                 ToggleRow(title: "Summarise recordings", note: "On this Mac. Downloads about 2.6 GB once.", on: $recorder.summaries)
+                ToggleRow(title: "Keep the audio", note: "Saved as recording.wav beside the transcript, about 115 MB an hour.", on: $s.keepAudio)
             }
         case .general:
             SettingsCard(title: "Performance") {

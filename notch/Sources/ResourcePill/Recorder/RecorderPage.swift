@@ -437,6 +437,10 @@ private struct RecordingDetail: View {
                 copied = true
                 Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
             }
+            let audio = recording.transcript.deletingLastPathComponent().appendingPathComponent("recording.wav")
+            if FileManager.default.fileExists(atPath: audio.path) {
+                action("Play the audio", "play.circle") { NSWorkspace.shared.open(audio) }
+            }
             action("Reveal in Finder", "folder") {
                 NSWorkspace.shared.activateFileViewerSelecting([showingSummary ? recording.summary : recording.transcript])
             }

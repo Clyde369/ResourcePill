@@ -6,6 +6,8 @@
 mod catalog;
 mod llm;
 mod scribe;
+#[path = "../../scribe/src/wav.rs"]
+mod wav;
 
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -18,7 +20,7 @@ use serde_json::{Value, json};
 
 #[derive(Debug, PartialEq)]
 enum Cmd {
-    Start,
+    Start { audio: bool },
     Stop,
     Summarise(PathBuf),
     Quit,
@@ -33,7 +35,7 @@ enum Msg {
 fn command(line: &str) -> Option<Cmd> {
     let v: Value = serde_json::from_str(line).ok()?;
     match v["cmd"].as_str()? {
-        "start" => Some(Cmd::Start),
+        "start" => Some(Cmd::Start { audio: v["audio"] == json!(true) || v["audio"] == json!("1") }),
         "stop" => Some(Cmd::Stop),
         "summarise" => v["path"].as_str().map(|p| Cmd::Summarise(p.into())),
         "quit" => Some(Cmd::Quit),
@@ -104,12 +106,13 @@ fn main() {
     while !(quitting && recorder.is_none()) {
         let wait = if live { Duration::from_millis(80) } else { Duration::from_millis(500) };
         match rx.recv_timeout(wait) {
-            Ok(Msg::Cmd(Cmd::Start)) if recorder.is_none() && !quitting => {
+            Ok(Msg::Cmd(Cmd::Start { audio })) if recorder.is_none() && !quitting => {
                 let wake = tx.clone();
                 // for tests only: a wav file instead of the microphone and the Mac's sound,
                 // and another folder instead of the user's Documents
                 let options = Options {
                     test_wav: std::env::var_os("RP_TEST_WAV").map(PathBuf::from),
+                    audio,
                     recordings: std::env::var_os("RP_RECORDINGS").map(PathBuf::from),
                     denied: "No sound to record: allow this app under System Settings → Privacy & Security → Microphone, then press record again",
                 };
@@ -117,7 +120,7 @@ fn main() {
                     let _ = wake.send(Msg::Wake);
                 }));
             }
-            Ok(Msg::Cmd(Cmd::Start)) => {}
+            Ok(Msg::Cmd(Cmd::Start { .. })) => {}
             Ok(Msg::Cmd(Cmd::Stop)) => {
                 if let Some(r) = &recorder {
                     r.stop();
@@ -171,7 +174,8 @@ mod tests {
 
     #[test]
     fn commands_are_read() {
-        assert_eq!(command(r#"{"cmd":"start"}"#), Some(Cmd::Start));
+        assert_eq!(command(r#"{"cmd":"start"}"#), Some(Cmd::Start { audio: false }));
+        assert_eq!(command(r#"{"cmd":"start","audio":"1"}"#), Some(Cmd::Start { audio: true }));
         assert_eq!(command(r#"{"cmd":"stop"}"#), Some(Cmd::Stop));
         assert_eq!(command(r#"{"cmd":"summarise","path":"/a b/transcript.md"}"#), Some(Cmd::Summarise("/a b/transcript.md".into())));
         assert_eq!(command(r#"{"cmd":"quit"}"#), Some(Cmd::Quit));

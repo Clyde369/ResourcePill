@@ -93,6 +93,30 @@ import SwiftUI
                 write(hosted(v, CGSize(width: 672, height: 512), light: env.light), dir.appendingPathComponent("settings-\(sec.rawValue)-\(id).png"))
             }
         }
+        // Slack, with made-up people
+        model.settings.theme = Theme.named("onyx")
+        model.tab = .slack
+        shot("slack-setup", state(.open), layered: true)
+        func j(_ s: String) -> J { J(line: Data(s.utf8))! }
+        func talk(_ id: String, _ more: String, _ said: [(String, String)]) -> SlackConversation {
+            var c = SlackConversation(j("{\"id\":\"\(id)\",\(more)}"))!
+            for (i, m) in said.enumerated() { c.add(SlackMessage(ts: "\(1_796_108_000 + i * 180 + (id.hashValue & 1)).000100", user: m.0, text: m.1)) }
+            c.loaded = true
+            return c
+        }
+        var anna = talk("D1", "\"is_im\":true,\"user\":\"U1\"", [("U1", "Morning! Did the build go through?"), ("ME", "Yes, all green :tada:"), ("U1", "Great. Can you look at <https://example.com/pr/12|the last review> before lunch? <@ME>")])
+        anna.messages[2].replies = 2
+        var general = talk("C1", "\"name\":\"general\"", [("U2", "Reminder: demo at three")])
+        (general.unread, general.mentions) = (4, 1)
+        model.slack.preview([anna, general, talk("G1", "\"is_mpim\":true,\"name\":\"mpdm-anna--ben--clyde-1\"", [("U2", "I'll bring the snacks")]), talk("C2", "\"name\":\"design\",\"is_private\":true", [])],
+                            users: [SlackUser(id: "U1", name: "Anna Meyer"), SlackUser(id: "U2", name: "Ben")], me: "ME", team: "Paper Lanterns")
+        for id in ["onyx", "frost"] {
+            model.settings.theme = Theme.named(id)
+            model.slack.selected = nil
+            shot("slack-list-\(id)", state(.open), layered: true)
+            model.slack.selected = "D1"
+            shot("slack-chat-\(id)", state(.open), layered: true)
+        }
         // half way: the shape with what is in it
         model.settings.theme = Theme.named("aurora")
         model.tab = .home

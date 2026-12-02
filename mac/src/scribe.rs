@@ -34,6 +34,8 @@ pub fn downloading(name: &str, mb: u64, total: u32) -> String {
 pub struct Options {
     /// For tests: hear this wav file instead. No sound device is touched.
     pub test_wav: Option<PathBuf>,
+    /// Keep what was heard, the Mac and the microphone mixed, as recording.wav beside the transcript.
+    pub audio: bool,
     /// Where recordings go, if not the usual folder.
     pub recordings: Option<PathBuf>,
     /// What to say when macOS lets us record nothing.
@@ -42,7 +44,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { test_wav: None, recordings: None, denied: "No sound to record: allow ResourcePill under System Settings → Privacy & Security → Microphone" }
+        Options { test_wav: None, audio: false, recordings: None, denied: "No sound to record: allow ResourcePill under System Settings → Privacy & Security → Microphone" }
     }
 }
 
@@ -215,6 +217,8 @@ struct Track {
     pending: Vec<f32>,
     produced: u64, // 16 kHz samples so far, i.e. where this track is on the shared timeline
     resampler: Option<(u32, LinearResampler)>,
+    /// The sound itself, at 16 kHz, on the shared timeline.
+    wav: Option<crate::wav::Writer>,
 }
 
 type Phrase = (f64, Vec<f32>); // start in seconds, samples
@@ -241,11 +245,14 @@ impl Track {
             ..Default::default()
         };
         let vad = VoiceActivityDetector::create(&c, 60.0).ok_or("Could not load voice detection")?;
-        Ok(Track { vad, pending: Vec::new(), produced: 0, resampler: None })
+        Ok(Track { vad, pending: Vec::new(), produced: 0, resampler: None, wav: None })
     }
 
     fn push(&mut self, samples: &[f32]) -> Vec<Phrase> {
         self.produced += samples.len() as u64;
+        if let Some(w) = &mut self.wav {
+            w.write(samples);
+        }
         self.pending.extend_from_slice(samples);
         let whole = self.pending.len() / 512 * 512;
         for w in self.pending[..whole].chunks(512) {
@@ -532,6 +539,14 @@ fn run(options: &Options, stop: &AtomicBool, level: &Arc<AtomicU32>, emit: &dyn 
     let mut w = Writer::new(&models)?;
     let mut mac = Track::new(&models)?;
     let mut mic = Track::new(&models)?;
+    if options.audio {
+        // each on its own while recording; mixed into one file once stopped
+        mac.wav = crate::wav::Writer::create(&dir.join("mac.part.wav"));
+        mic.wav = crate::wav::Writer::create(&dir.join("microphone.part.wav"));
+        if mac.wav.is_none() || mic.wav.is_none() {
+            emit(Ev::Status("The audio can't be saved here; the transcript still is".into()));
+        }
+    }
     let mut out = fs::OpenOptions::new().append(true).open(&file).map_err(save_err)?;
     let mut save = |w: &mut Writer, src: Src, phrases: Vec<Phrase>| -> Result<(), String> {
         for p in phrases {
@@ -589,12 +604,84 @@ fn run(options: &Options, stop: &AtomicBool, level: &Arc<AtomicU32>, emit: &dyn 
     // write beside, then swap, so a full disk cannot cost the lines already saved
     let done = dir.join("transcript.tmp");
     fs::write(&done, head + &body).and_then(|_| fs::rename(&done, &file)).map_err(save_err)?;
+    if let (Some(a), Some(b)) = (mac.wav.take(), mic.wav.take()) {
+        emit(Ev::Status("Saving the audio…".into()));
+        let (pa, pb) = (dir.join("mac.part.wav"), dir.join("microphone.part.wav"));
+        let ok = a.finish().is_ok() & b.finish().is_ok() && mix(&pa, &pb, &dir.join("recording.wav")).is_ok();
+        // if mixing failed, the two parts stay: nothing heard is lost
+        if ok {
+            let _ = (fs::remove_file(&pa), fs::remove_file(&pb));
+        } else {
+            emit(Ev::Status("The audio was kept as two files beside the transcript".into()));
+        }
+    }
     Ok(file)
+}
+
+/// Two 16 kHz mono WAV files, added together into one, a little at a time.
+fn mix(a: &Path, b: &Path, out: &Path) -> std::io::Result<()> {
+    use std::io::{BufReader, Read};
+    let open = |p: &Path| -> std::io::Result<BufReader<fs::File>> {
+        let mut r = BufReader::new(fs::File::open(p)?);
+        r.read_exact(&mut [0u8; 44])?;
+        Ok(r)
+    };
+    let (mut ra, mut rb) = (open(a)?, open(b)?);
+    let tmp = out.with_extension("part");
+    let mut w = crate::wav::Writer::create(&tmp).ok_or_else(|| std::io::Error::other("cannot write the audio"))?;
+    let (mut ba, mut bb) = (vec![0u8; 1 << 16], vec![0u8; 1 << 16]);
+    let mut buf = Vec::with_capacity(1 << 15);
+    loop {
+        let (na, nb) = (fill(&mut ra, &mut ba)?, fill(&mut rb, &mut bb)?);
+        if na == 0 && nb == 0 {
+            break;
+        }
+        buf.clear();
+        let sample = |b: &[u8], n: usize, i: usize| if i + 1 < n { i16::from_le_bytes([b[i], b[i + 1]]) as f32 / 32768.0 } else { 0.0 };
+        for i in (0..na.max(nb)).step_by(2) {
+            buf.push(sample(&ba, na, i) + sample(&bb, nb, i));
+        }
+        w.write(&buf);
+    }
+    w.finish()?;
+    fs::rename(&tmp, out)
+}
+
+/// As much as there is, up to the buffer's size.
+fn fill(r: &mut impl std::io::Read, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut n = 0;
+    while n < buf.len() {
+        match r.read(&mut buf[n..])? {
+            0 => break,
+            k => n += k,
+        }
+    }
+    Ok(n)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_is_mixed_whole() {
+        let dir = std::env::temp_dir().join(format!("rp-mix-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (a, b, out) = (dir.join("a.wav"), dir.join("b.wav"), dir.join("out.wav"));
+        let mut w = crate::wav::Writer::create(&a).unwrap();
+        w.write(&vec![0.25; 40_000]);
+        w.finish().unwrap();
+        let mut w = crate::wav::Writer::create(&b).unwrap();
+        w.write(&vec![0.5; 70_001]);
+        w.finish().unwrap();
+        mix(&a, &b, &out).unwrap();
+        let got = Wave::read(&out.to_string_lossy()).unwrap();
+        let s = got.samples();
+        assert_eq!((got.sample_rate(), s.len()), (16_000, 70_001));
+        assert!((s[0] - 0.75).abs() < 0.001 && (s[39_999] - 0.75).abs() < 0.001 && (s[40_000] - 0.5).abs() < 0.001 && (s[70_000] - 0.5).abs() < 0.001);
+        assert!(!dir.join("out.part").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn gaps_are_filled_only_past_the_tolerance() {

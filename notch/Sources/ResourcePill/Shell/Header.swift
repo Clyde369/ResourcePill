@@ -10,7 +10,7 @@ struct Header: View {
         HStack(spacing: 0) {
             HStack(spacing: 2) {
                 ForEach(state.model.settings.tabs) { tab in
-                    TabButton(tab: tab, selected: tab == state.model.tab, badge: state.badges.contains(tab), space: space, plain: state.plain) { state.select(tab) }
+                    TabButton(tab: tab, selected: tab == state.model.tab, badge: state.badges.contains(tab), space: space, plain: state.plain, compact: state.model.settings.tabs.count > 6) { state.select(tab) }
                 }
                 Spacer(minLength: 0)
             }
@@ -51,6 +51,7 @@ private struct TabButton: View {
     var badge: Bool
     var space: Namespace.ID
     var plain: Bool
+    var compact = false
     var action: () -> Void
     @State private var hover = false
     @Environment(\.theme) private var theme
@@ -62,7 +63,7 @@ private struct TabButton: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(selected ? .white : .white.opacity(hover ? 0.9 : 0.55))
                 .symbolEffect(.bounce.down, options: .speed(1.4), value: plain ? false : selected)
-                .frame(width: 36, height: 25)
+                .frame(width: compact ? 31 : 36, height: 25)
                 .background {
                     if selected {
                         Capsule().fill(.white.opacity(0.17))

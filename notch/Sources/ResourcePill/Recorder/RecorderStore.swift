@@ -97,7 +97,7 @@ import SwiftUI
     func startRecording() {
         guard phase == .off else { return }
         problem = nil
-        guard send(["cmd": "start"]) else { return }
+        guard send(["cmd": "start", "audio": defaults.object(forKey: "keepAudio") as? Bool ?? true ? "1" : "0"]) else { return }
         lines = []
         selected = nil
         elapsed = 0

@@ -43,6 +43,10 @@ import SwiftUI
 
     // Alerts
     var songAlerts = Settings.saved("songAlerts", true) { didSet { put("songAlerts", songAlerts) } }
+    var slackAlerts = Settings.saved("slackAlerts", true) { didSet { put("slackAlerts", slackAlerts) } }
+    var slackPreviews = Settings.saved("slackPreviews", true) { didSet { put("slackPreviews", slackPreviews) } }
+    var slackAllAlerts = Settings.saved("slackAllAlerts", false) { didSet { put("slackAllAlerts", slackAllAlerts) } }
+    var keepAudio = Settings.saved("keepAudio", true) { didSet { put("keepAudio", keepAudio) } }
     var agentAlerts = Settings.saved("agentAlerts", true) { didSet { put("agentAlerts", agentAlerts) } }
 
     // General

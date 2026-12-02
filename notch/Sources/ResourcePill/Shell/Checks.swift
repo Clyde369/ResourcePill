@@ -153,9 +153,9 @@ import SwiftUI
     private static func settings() {
         let s = Settings()
         check(s.songAlerts && s.agentAlerts && s.ears && s.openOnHover, "defaults on")
-        check(Settings.fullOrder(["ask", "nonsense", "ask"]) == [.ask, .home, .music, .paseo, .recorder, .settings], "tab order survives new tabs")
+        check(Settings.fullOrder(["ask", "nonsense", "ask"]) == [.ask, .home, .music, .paseo, .slack, .recorder, .settings], "tab order survives new tabs")
         s.hiddenTabs = [.music, .settings]
-        check(s.tabs == [.home, .paseo, .ask, .recorder, .settings], "settings cannot be hidden")
+        check(s.tabs == [.home, .paseo, .ask, .slack, .recorder, .settings], "settings cannot be hidden")
         check(s.tab(after: .home, by: 1) == .paseo && s.tab(after: .settings, by: 1) == nil, "stepping")
         s.tabOrder.swapAt(0, 1)
         s.theme = Theme.named("frost")

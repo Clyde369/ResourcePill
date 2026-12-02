@@ -9,6 +9,7 @@ import SwiftUI
     let music = MusicStore()
     let paseo = PaseoStore()
     let recorder = RecorderStore()
+    let slack = SlackStore()
 
     /// The open page. Any view may set it.
     var tab = NotchTab(rawValue: Settings.store.string(forKey: "tab") ?? "") ?? .home {
@@ -34,12 +35,14 @@ import SwiftUI
         }
         stats.start()
         recorder.start()
+        slack.start()
         pace(open: false)
     }
 
     /// Fits everything to the chosen mode. In Low the music and Paseo helpers only run while needed.
     func pace(open: Bool) {
         let p = settings.performance
+        (slack.open, slack.performance) = (open, p)
         stats.every = p.stats
         music.pace = p.musicPace
         paseo.batch = p.paseoBatch
@@ -61,13 +64,14 @@ import SwiftUI
     func stop() {
         stats.stop()
         recorder.stop()
+        slack.stop()
         paseo.stop()
         music.stop()
     }
 }
 
 enum NotchTab: String, CaseIterable, Identifiable {
-    case home, music, paseo, ask, recorder, settings
+    case home, music, paseo, ask, slack, recorder, settings
     var id: String { rawValue }
     var title: String { self == .paseo ? "Paseo" : rawValue.capitalized }
     var symbol: String {
@@ -76,6 +80,7 @@ enum NotchTab: String, CaseIterable, Identifiable {
         case .music: "music.note"
         case .paseo: "square.stack.3d.up"
         case .ask: "sparkles"
+        case .slack: "bubble.left.and.bubble.right"
         case .recorder: "waveform"
         case .settings: "gearshape"
         }
@@ -123,6 +128,8 @@ struct NotchAlert: Identifiable, Equatable {
                 let music = MusicStore.selfCheck()
                 if !music.isEmpty { print("FAILED music: \(music)"); exit(1) }
                 PaseoChecks.selfCheck()
+                SlackChecks.run()
+                SlackChecks.server()
                 let rec = RecorderStore.selfCheck()
                 if !rec.isEmpty { print("FAILED recorder: \(rec)"); exit(1) }
                 return print("music, paseo, recorder: all good")
