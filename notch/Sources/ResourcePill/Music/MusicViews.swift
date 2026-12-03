@@ -23,7 +23,13 @@ struct MusicPage: View {
         .foregroundStyle(theme.text)
         .animation(reduceMotion ? nil : .spring(duration: 0.4, bounce: 0.15), value: music.now == nil)
         .onChange(of: scrubbing || adjustingVolume) { _, held in model.holdOpen = held }
-        .onDisappear { if scrubbing || adjustingVolume { model.holdOpen = false } }
+        // CoreAudio only while the volume is on screen: every audio change on the Mac is otherwise
+        // handled here too, and a burst of them (a headset connecting, a call app starting) costs a lot
+        .onAppear { model.music.volume.start() }
+        .onDisappear {
+            model.music.volume.stop()
+            if scrubbing || adjustingVolume { model.holdOpen = false }
+        }
     }
 
     private func player(_ now: NowPlaying) -> some View {
@@ -206,13 +212,13 @@ struct MusicBars: View {
 }
 
 /// The bars move in macOS's compositor: the app does nothing per picture.
-private struct DancingBars: NSViewRepresentable {
+struct DancingBars: NSViewRepresentable {
     var color: CGColor
     func makeNSView(context: Context) -> BarsView { BarsView() }
     func updateNSView(_ v: BarsView, context: Context) { v.color = color }
 }
 
-private final class BarsView: NSView {
+final class BarsView: NSView {
     private let bars = (0..<4).map { _ in CALayer() }
     var color = CGColor.white { didSet { if color != oldValue { bars.forEach { $0.backgroundColor = color } } } }
 

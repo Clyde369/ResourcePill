@@ -153,9 +153,15 @@ import SwiftUI
     private static func settings() {
         let s = Settings()
         check(s.songAlerts && s.agentAlerts && s.ears && s.openOnHover, "defaults on")
-        check(Settings.fullOrder(["ask", "nonsense", "ask"]) == [.ask, .home, .music, .paseo, .recorder, .settings], "tab order survives new tabs")
+        check(Settings.fullOrder(["ask", "nonsense", "ask"]) == [.ask, .home, .music, .paseo, .slack, .kuumba, .homelab, .recorder, .settings], "tab order survives new tabs")
+        check(s.features == Feature.starter && !s.featuresChosen && s.tabs == [.home, .music, .settings], "a new install starts small")
+        s.features.insert(.minecraft)
+        check(s.tabs.contains(.homelab) && !s.tabs.contains(.slack), "a feature brings its tab")
+        s.features = Set(Feature.allCases)
+        check(Updater.isOfficial("https://github.com/Clyde369/ResourcePill.git") && Updater.isOfficial("git@github.com:Clyde369/ResourcePill.git\n") && !Updater.isOfficial("https://github.com/someone/ResourcePill.git") && !Updater.isOfficial("https://github.com/Clyde369/ResourcePill.evil.com"), "updates only from the official repository")
+        check(Updater.head("1234567890abcdef1234567890abcdef12345678\trefs/heads/mac\n") == "1234567890abcdef1234567890abcdef12345678" && Updater.head("") == nil && Updater.head("nope\trefs/heads/x") == nil, "reading GitHub's answer")
         s.hiddenTabs = [.music, .settings]
-        check(s.tabs == [.home, .paseo, .ask, .recorder, .settings], "settings cannot be hidden")
+        check(s.tabs == [.home, .paseo, .ask, .slack, .kuumba, .homelab, .recorder, .settings], "settings cannot be hidden")
         check(s.tab(after: .home, by: 1) == .paseo && s.tab(after: .settings, by: 1) == nil, "stepping")
         s.tabOrder.swapAt(0, 1)
         s.theme = Theme.named("frost")

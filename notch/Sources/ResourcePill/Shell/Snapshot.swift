@@ -9,10 +9,15 @@ import SwiftUI
         let suite = "com.resourcepill.snapshot"
         Settings.store = UserDefaults(suiteName: suite)!
         Settings.store.removePersistentDomain(forName: suite)
+        Site.store = Settings.store
         defer { Settings.store.removePersistentDomain(forName: suite) }
+        // made-up servers only
+        for (k, v) in [("homelabHost", "10.0.0.5"), ("homelabUser", "alice"), ("minecraftPublic", "play.example.net"), ("minecraftName", "Alex_02")] { Site.set(k, v) }
         _ = NSApplication.shared
 
         let model = AppModel()
+        model.settings.features = Set(Feature.allCases)
+        model.settings.featuresChosen = true
         model.stats.fake()
         func state(_ p: NotchState.Phase, alert: NotchAlert? = nil) -> NotchState {
             let s = NotchState(model: model)
@@ -93,6 +98,74 @@ import SwiftUI
                 write(hosted(v, CGSize(width: 672, height: 512), light: env.light), dir.appendingPathComponent("settings-\(sec.rawValue)-\(id).png"))
             }
         }
+        // Slack, with made-up people
+        model.settings.theme = Theme.named("onyx")
+        model.tab = .slack
+        shot("slack-setup", state(.open), layered: true)
+        func j(_ s: String) -> J { J(line: Data(s.utf8))! }
+        func talk(_ id: String, _ more: String, _ said: [(String, String)]) -> SlackConversation {
+            var c = SlackConversation(j("{\"id\":\"\(id)\",\(more)}"))!
+            for (i, m) in said.enumerated() { c.add(SlackMessage(ts: "\(1_796_108_000 + i * 180 + (id.hashValue & 1)).000100", user: m.0, text: m.1)) }
+            c.loaded = true
+            return c
+        }
+        var anna = talk("D1", "\"is_im\":true,\"user\":\"U1\"", [("U1", "Morning! Did the build go through?"), ("ME", "Yes, all green :tada:"), ("U1", "Great. Can you look at <https://example.com/pr/12|the last review> before lunch? <@ME>")])
+        anna.messages[2].replies = 2
+        var general = talk("C1", "\"name\":\"general\"", [("U2", "Reminder: demo at three")])
+        (general.unread, general.mentions) = (4, 1)
+        model.slack.preview([anna, general, talk("G1", "\"is_mpim\":true,\"name\":\"mpdm-anna--ben--sam-1\"", [("U2", "I'll bring the snacks")]), talk("C2", "\"name\":\"design\",\"is_private\":true", [])],
+                            users: [SlackUser(id: "U1", name: "Anna Meyer"), SlackUser(id: "U2", name: "Ben")], me: "ME", team: "Paper Lanterns")
+        for id in ["onyx", "frost"] {
+            model.settings.theme = Theme.named(id)
+            model.slack.selected = nil
+            shot("slack-list-\(id)", state(.open), layered: true)
+            model.slack.selected = "D1"
+            shot("slack-chat-\(id)", state(.open), layered: true)
+        }
+        // Kuumba, from made-up fixtures only
+        model.kuumba.preview(KuumbaIssues.from(summary: J(line: Data(KuumbaChecks.summary.utf8))!, health: J(line: Data(KuumbaChecks.health.utf8))!))
+        model.tab = .kuumba
+        shot("kuumba", state(.open), layered: true)
+        shot("kuumba-closed", state(.closed), size: small)
+        let a = LabHealth(HomelabChecks.sample()), b = LabHealth(HomelabChecks.sample(busy: 2420, idle: 8580), previous: a)
+        model.homelab.preview(b, history: (0..<60).map { 0.2 + 0.25 * abs(sin(Double($0) / 5)) }, projects: [("shop-site", .now), ("booking-system", .now.addingTimeInterval(-86400))],
+                              chat: [LabLine(kind: .you, text: "Add a contact page"), LabLine(kind: .tool, text: "Writes contact.html"), LabLine(kind: .ai, text: "Added **contact.html** with a form and linked it from the menu."), LabLine(kind: .done, text: "Done")])
+        model.settings.theme = Theme.named("onyx")
+        model.tab = .homelab
+        for (i, n) in ["health", "drives", "projects"].enumerated() {
+            model.homelab.section = i
+            shot("homelab-\(n)", state(.open), layered: true)
+        }
+        model.minecraft.preview(.up, players: ["Steve_01", "Alex_02", "Builder_03"])
+        model.homelab.section = 3
+        shot("homelab-minecraft", state(.open), layered: true)
+        model.minecraft.preview(.playitOff, players: ["Steve_01"])
+        shot("homelab-minecraft-problem", state(.open), layered: true)
+        model.minecraft.preview(.up, players: ["Steve_01", "Alex_02", "Builder_03"])
+        model.god.preview(players: ["Steve_01", "Alex_02", "Builder_03"], items: ["minecraft:diamond", "minecraft:diamond_sword", "mekanism:atomic_disassembler"],
+                          log: [GodEntry(time: .now, command: "give Steve_01 minecraft:diamond 64", reply: "Gave 64 [Diamond] to Steve_01", ok: true)])
+        model.homelab.section = 4
+        shot("homelab-god", state(.open), layered: true)
+        var pc = DesktopStats()
+        (pc.host, pc.uptime, pc.cpu, pc.gpu, pc.ram, pc.disk) = ("DESKTOP-TEST", 9000, 0.34, 0.72, 0.48, 0.06)
+        (pc.cpuTemp, pc.gpuTemp, pc.cpuDetail, pc.gpuDetail, pc.diskDetail) = (61, 68, "4.35 GHz", "VRAM 5.2 GB", "R 2 MB/s · W 600 KB/s")
+        (pc.ramUsed, pc.ramTotal, pc.down, pc.up) = (16_500_000_000, 34_359_738_368, "24 Mb/s", "1.1 Mb/s")
+        pc.volumes = [.init(letter: "C:", label: "Windows", used: 640_000_000_000, total: 1_000_000_000_000), .init(letter: "D:", label: "Games", used: 1_850_000_000_000, total: 2_000_000_000_000)]
+        pc.disks = [.init(name: "Disk 0 (C:)", use: 0.04, temp: 41), .init(name: "Disk 1 (D:)", use: 0.12, temp: 37)]
+        model.desktop.preview(pc)
+        model.homelab.section = 5
+        shot("homelab-pc", state(.open), layered: true)
+        model.tab = .home
+        shot("home-pc", state(.open), layered: true)
+        model.settings.earItems = [.desktop]
+        shot("closed-pc", state(.closed), size: CGSize(width: 700, height: 120))
+        model.settings.earItems = Set(EarKind.choices)
+        model.tab = .homelab
+        model.homelab.section = 0
+        model.tab = .home
+        model.settings.theme = Theme.named("onyx")
+        shot("home-servers", state(.open), layered: true)
+        shot("all-closed", state(.closed), size: CGSize(width: 700, height: 120))
         // half way: the shape with what is in it
         model.settings.theme = Theme.named("aurora")
         model.tab = .home
@@ -100,6 +173,12 @@ import SwiftUI
         lifted.lift = 40
         lifted.swipe = 60
         shot("open-fingers", lifted)
+        // a new install: the welcome page
+        model.settings.features = Feature.starter.union([.homelab])
+        model.settings.featuresChosen = false
+        model.settings.theme = Theme.named("onyx")
+        model.tab = .settings
+        shot("welcome", state(.open), layered: true)
         print("snapshots in \(dir.path)")
     }
 
@@ -183,6 +262,16 @@ private struct Desktop: View {
                     print("flow", find(shell.panel.contentView)?.where ?? "not there")
                     try? await Task.sleep(for: .seconds(1))
                 }
+            }
+        }
+        if let s = Double(env["NOTCH_TEST_RECORD"] ?? "") {
+            // a recording from RP_TEST_WAV (the helper reads it), never the microphone
+            Task {
+                try? await Task.sleep(for: .seconds(2))
+                model.recorder.startRecording()
+                try? await Task.sleep(for: .seconds(s))
+                print("recorder: \(model.recorder.phase), \(model.recorder.lines.count) lines")
+                model.recorder.stopRecording()
             }
         }
         guard env["NOTCH_TEST_SCRIPT"] == "1" else { return }

@@ -20,6 +20,7 @@ mod setup;
 mod update;
 mod video;
 mod lists;
+mod share;
 #[allow(dead_code)] // the helper's HTTPS code; the lists use only post_json
 #[path = "../scribe/src/net.rs"]
 mod net;
@@ -185,6 +186,8 @@ struct Settings {
     duck_roles: String, // your auto-lower roles per app, e.g. "chrome=l;spotify=i" (the rest: automatic)
     art_tint: bool, // tint the pill with the song cover's colours
     kbd_show: bool, // show how the keyboard is connected (Bluetooth, cable, disconnected)
+    share: bool,       // read-only stats for ResourcePill on a Mac, home network only
+    share_code: String, // its pairing code
     guide_done: bool, // the first-run setup guide has been seen
     rec_dir: String, // where recordings go (empty: the default, Documents/ResourcePill/Recordings)
     auto_hide: bool, // tuck into the screen edge when the mouse is away
@@ -204,7 +207,7 @@ struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { theme: 0, shown: [true; 5], size: 1, opacity: 0, interval: 1, side_layout: true, vertical: false, click_through: false, card: false, smooth: 0, admin_mode: false, clock: true, anim: 0, asr: 0, llm: 0, chime: true, explain: 0, final_pass: true, keep_audio: true, half_chime: true, cues: true, tx_cloud: false, voice: true, fps: 3, duck: true, duck_ai: true, duck_roles: String::new(), art_tint: true, kbd_show: true, guide_done: false, rec_dir: String::new(), auto_hide: false, gpu: false, gpu_asked: false, video_url: String::new(), video_w: 0, video_alpha: 0, video_chat: 1, video_ghost: false, video_tabs: String::new(), video_tab: 0, auto_update: true, pos: None }
+        Settings { theme: 0, shown: [true; 5], size: 1, opacity: 0, interval: 1, side_layout: true, vertical: false, click_through: false, card: false, smooth: 0, admin_mode: false, clock: true, anim: 0, asr: 0, llm: 0, chime: true, explain: 0, final_pass: true, keep_audio: true, half_chime: true, cues: true, tx_cloud: false, voice: true, fps: 3, duck: true, duck_ai: true, duck_roles: String::new(), art_tint: true, kbd_show: true, share: false, share_code: String::new(), guide_done: false, rec_dir: String::new(), auto_hide: false, gpu: false, gpu_asked: false, video_url: String::new(), video_w: 0, video_alpha: 0, video_chat: 1, video_ghost: false, video_tabs: String::new(), video_tab: 0, auto_update: true, pos: None }
     }
 }
 
@@ -251,6 +254,8 @@ impl Settings {
                 "duck_roles" => s.duck_roles = duck::format_roles(&duck::parse_roles(v)),
                 "art_tint" => s.art_tint = v == "1",
                 "kbd_show" => s.kbd_show = v == "1",
+                "share" => s.share = v == "1",
+                "share_code" => s.share_code = if share::valid_code(v.trim()) { v.trim().to_string() } else { String::new() },
                 "guide_done" => s.guide_done = v == "1",
                 "rec_dir" => s.rec_dir = v.trim().to_string(),
                 "auto_hide" => s.auto_hide = v == "1",
@@ -290,8 +295,8 @@ impl Settings {
         let shown: String = self.shown.iter().map(|&v| if v { '1' } else { '0' }).collect();
         let (x, y) = self.pos.unwrap_or((0, 0));
         let text = format!(
-            "theme={}\nsize={}\nopacity={}\ninterval={}\nside_layout={}\nvertical={}\nclick_through={}\ncard={}\nsmooth={}\nadmin_mode={}\nclock={}\nanim={}\nasr={}\nllm={}\nchime={}\nexplain={}\nfinal_pass={}\nkeep_audio={}\nhalf_chime={}\ncues={}\ntx_cloud={}\nvoice={}\nfps={}\nduck={}\nduck_ai={}\nduck_roles={}\nart_tint={}\nkbd_show={}\nguide_done={}\nrec_dir={}\nauto_hide={}\ngpu={}\ngpu_asked={}\nvideo_url={}\nvideo_w={}\nvideo_alpha={}\nvideo_chat={}\nvideo_ghost={}\nvideo_tabs={}\nvideo_tab={}\nauto_update={}\nshown={}\nx={}\ny={}\n",
-            self.theme, self.size, self.opacity, self.interval, b(self.side_layout), b(self.vertical), b(self.click_through), b(self.card), self.smooth, b(self.admin_mode), b(self.clock), self.anim, self.asr, self.llm, b(self.chime), self.explain, b(self.final_pass), b(self.keep_audio), b(self.half_chime), b(self.cues), b(self.tx_cloud), b(self.voice), self.fps, b(self.duck), b(self.duck_ai), self.duck_roles, b(self.art_tint), b(self.kbd_show), b(self.guide_done), self.rec_dir, b(self.auto_hide), b(self.gpu), b(self.gpu_asked), self.video_url.replace(['\r', '\n'], ""), self.video_w, self.video_alpha, self.video_chat, b(self.video_ghost), self.video_tabs.replace(['\r', '\n'], ""), self.video_tab, b(self.auto_update), shown, x, y
+            "theme={}\nsize={}\nopacity={}\ninterval={}\nside_layout={}\nvertical={}\nclick_through={}\ncard={}\nsmooth={}\nadmin_mode={}\nclock={}\nanim={}\nasr={}\nllm={}\nchime={}\nexplain={}\nfinal_pass={}\nkeep_audio={}\nhalf_chime={}\ncues={}\ntx_cloud={}\nvoice={}\nfps={}\nduck={}\nduck_ai={}\nduck_roles={}\nart_tint={}\nkbd_show={}\nshare={}\nshare_code={}\nguide_done={}\nrec_dir={}\nauto_hide={}\ngpu={}\ngpu_asked={}\nvideo_url={}\nvideo_w={}\nvideo_alpha={}\nvideo_chat={}\nvideo_ghost={}\nvideo_tabs={}\nvideo_tab={}\nauto_update={}\nshown={}\nx={}\ny={}\n",
+            self.theme, self.size, self.opacity, self.interval, b(self.side_layout), b(self.vertical), b(self.click_through), b(self.card), self.smooth, b(self.admin_mode), b(self.clock), self.anim, self.asr, self.llm, b(self.chime), self.explain, b(self.final_pass), b(self.keep_audio), b(self.half_chime), b(self.cues), b(self.tx_cloud), b(self.voice), self.fps, b(self.duck), b(self.duck_ai), self.duck_roles, b(self.art_tint), b(self.kbd_show), b(self.share), self.share_code, b(self.guide_done), self.rec_dir, b(self.auto_hide), b(self.gpu), b(self.gpu_asked), self.video_url.replace(['\r', '\n'], ""), self.video_w, self.video_alpha, self.video_chat, b(self.video_ghost), self.video_tabs.replace(['\r', '\n'], ""), self.video_tab, b(self.auto_update), shown, x, y
         );
         let _ = std::fs::create_dir_all(p.parent().unwrap_or(&p));
         // write-then-rename so a crash mid-write never leaves a corrupt file
@@ -867,6 +872,8 @@ impl App {
                 set_autostart(true); // keep the path current if the exe moved
             }
             let h = self.hwnd.0 as isize;
+            share::set(self.cfg.share, &self.cfg.share_code);
+            share::start(self.shared.clone());
             self.wake = Some(stats::spawn(self.shared.clone(), move || {
                 let _ = PostMessageW(Some(HWND(h as *mut _)), WM_APP_DATA, WPARAM(0), LPARAM(0));
             }));
@@ -3199,6 +3206,18 @@ impl App {
                 // one switch for smoothness vs. PC use: frame rate and animations together
                 (self.cfg.fps, self.cfg.anim) = [(3, 0), (2, 0), (0, 1)][id - 930];
             }
+            718 => {
+                self.cfg.share = !self.cfg.share;
+                if self.cfg.share && !share::valid_code(&self.cfg.share_code) {
+                    self.cfg.share_code = share::new_code();
+                }
+                share::set(self.cfg.share, &self.cfg.share_code);
+            }
+            719 => extras::set_clipboard_text(self.hwnd, &self.cfg.share_code), // only when clicked
+            720 => {
+                self.cfg.share_code = share::new_code(); // the old one stops working at once
+                share::set(self.cfg.share, &self.cfg.share_code);
+            }
             717 => {
                 self.cfg.kbd_show = !self.cfg.kbd_show;
                 if let Some((x, y)) = self.cfg.pos {
@@ -3495,7 +3514,7 @@ mod tests {
     #[test]
     fn settings_roundtrip_and_garbage() {
         let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner()); // tests that change APPDATA must not overlap
-        let s = Settings { theme: 4, shown: [true, false, true, false, true], size: 2, opacity: 3, interval: 0, side_layout: true, vertical: true, click_through: false, card: true, smooth: 2, admin_mode: true, clock: false, anim: 1, asr: 1, llm: 2, chime: false, explain: 1, final_pass: false, keep_audio: true, half_chime: false, cues: false, tx_cloud: true, voice: false, fps: 1, duck: false, duck_ai: false, duck_roles: "chrome=l".into(), art_tint: false, kbd_show: false, guide_done: true, rec_dir: "D:/Meetings".into(), auto_hide: true, gpu: true, gpu_asked: true, video_url: "https://youtu.be/dQw4w9WgXcQ?t=5".into(), video_w: 640, video_alpha: 2, video_chat: 2, video_ghost: true, video_tabs: "https://www.twitch.tv/xqc	https://peter.pill/lists.html".into(), video_tab: 1, auto_update: false, pos: Some((-100, 50)) };
+        let s = Settings { theme: 4, shown: [true, false, true, false, true], size: 2, opacity: 3, interval: 0, side_layout: true, vertical: true, click_through: false, card: true, smooth: 2, admin_mode: true, clock: false, anim: 1, asr: 1, llm: 2, chime: false, explain: 1, final_pass: false, keep_audio: true, half_chime: false, cues: false, tx_cloud: true, voice: false, fps: 1, duck: false, duck_ai: false, duck_roles: "chrome=l".into(), art_tint: false, kbd_show: false, share: true, share_code: "ABCD-2345-WXYZ".into(), guide_done: true, rec_dir: "D:/Meetings".into(), auto_hide: true, gpu: true, gpu_asked: true, video_url: "https://youtu.be/dQw4w9WgXcQ?t=5".into(), video_w: 640, video_alpha: 2, video_chat: 2, video_ghost: true, video_tabs: "https://www.twitch.tv/xqc	https://peter.pill/lists.html".into(), video_tab: 1, auto_update: false, pos: Some((-100, 50)) };
         let dir = std::env::temp_dir().join("rp-test");
         unsafe { std::env::set_var("APPDATA", &dir) };
         s.save();
@@ -3504,6 +3523,7 @@ mod tests {
         assert_eq!((l.clock, l.anim, l.asr, l.llm, l.chime, l.explain, l.final_pass, l.keep_audio), (false, 1, 1, 2, false, 1, false, true));
         assert_eq!((l.cues, l.tx_cloud, l.voice, l.fps, l.duck, l.duck_ai), (false, true, false, 1, false, false));
         assert_eq!((l.duck_roles.as_str(), l.art_tint, l.kbd_show), ("chrome=l", false, false));
+        assert_eq!((l.share, l.share_code.as_str()), (true, "ABCD-2345-WXYZ"));
         assert_eq!(l.rec_dir, "D:/Meetings");
         assert_eq!((l.gpu, l.gpu_asked), (true, true));
         assert_eq!((l.video_url.as_str(), l.video_w, l.video_alpha, l.video_chat, l.video_ghost), ("https://youtu.be/dQw4w9WgXcQ?t=5", 640, 2, 2, true));

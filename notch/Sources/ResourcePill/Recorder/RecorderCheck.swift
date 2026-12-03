@@ -54,6 +54,9 @@ extension RecorderStore {
         check(store.level == 0, "no level before recording")
         store.handle(event(#"{"event":"live"}"#))
         check(store.phase == .live && store.status.isEmpty, "live")
+        store.handle(event(#"{"event":"level","value":0.5}"#))
+        check(store.speaking && store.level == 0, "closed: only whether someone speaks")
+        store.levelsWanted = true
         store.handle(event(#"{"event":"level","value":7}"#))
         check(store.level == 1 && store.levels.last == 1 && store.levels.count == RecorderStore.history, "level is clamped")
         store.handle(event(#"{"event":"line","who":"You","text":"Hi"}"#))

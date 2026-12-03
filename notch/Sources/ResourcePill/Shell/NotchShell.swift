@@ -65,6 +65,7 @@ import SwiftUI
             notch = CGSize(width: f.width - l.width - r.width, height: s.safeAreaInsets.top)
         }
         if state.notch != notch { state.notch = notch }
+        model.menuBar.place(screen: s, notch: notch)
         let size = NotchMetrics.canvas(notch: notch)
         let shift = LiveTest.offset
         let frame = CGRect(x: (f.midX - size.width / 2).rounded() + shift.width, y: f.maxY - size.height - shift.height, width: size.width, height: size.height)
@@ -433,7 +434,7 @@ import SwiftUI
             self?.placeDoor()
             self?.pointerMoved()
         }
-        track({ [model, state] in _ = (state.phase == .open, model.settings.performance, model.paseo.answering) }) { [weak self] in
+        track({ [model, state] in _ = (state.phase == .open, model.settings.performance, model.paseo.answering, model.tab) }) { [weak self] in
             guard let self else { return }
             model.pace(open: state.phase == .open)
             // the pages are gone once it has closed: give their memory back

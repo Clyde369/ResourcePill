@@ -177,6 +177,13 @@ impl App {
             sub("Smoothing", SMOOTH[cfg.smooth].split(' ').next().unwrap_or(""), pick(900, &SMOOTH, cfg.smooth)),
             start_with_windows,
             act(703, "Admin mode: CPU & SATA temperatures", cfg.admin_mode),
+            sub("Share stats with my Mac", if cfg.share { "on" } else { "off" }, {
+                let mut v = vec![act_r(718, "Share CPU, GPU, RAM and drives", "read-only · home network only", cfg.share)];
+                if cfg.share {
+                    v.extend([MI::Sep, MI::Head(format!("Pairing code: {}", cfg.share_code)), act(719, "Copy the pairing code", false), act_r(720, "New pairing code", "the Mac must be paired again", false)]);
+                }
+                v
+            }),
         ];
 
         let mut top = vec![];

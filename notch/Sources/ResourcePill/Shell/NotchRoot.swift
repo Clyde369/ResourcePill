@@ -114,6 +114,9 @@ struct PageView: View {
         case .music: MusicPage(model: model)
         case .paseo: PaseoPage(model: model)
         case .ask: AskPage(model: model)
+        case .slack: SlackPage(model: model)
+        case .kuumba: KuumbaPage(model: model)
+        case .homelab: HomelabPage(model: model)
         case .recorder: RecorderPage(model: model)
         case .settings: SettingsPage(model: model)
         }

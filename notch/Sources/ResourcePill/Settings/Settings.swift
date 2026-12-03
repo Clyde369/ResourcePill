@@ -7,6 +7,24 @@ import SwiftUI
     /// Snapshots and test runs use a throw-away one.
     static var store: UserDefaults = .standard
 
+    /// Runs before any setting is read: an install from before features keeps everything it had.
+    @ObservationIgnored private let migrated: Void = Settings.migrate()
+    private static func migrate() {
+        guard store.object(forKey: "features") == nil else { return }
+        let existing = store.object(forKey: "tab") != nil || store.object(forKey: "theme") != nil
+        if existing {
+            store.set(Feature.allCases.map(\.rawValue), forKey: "features")
+            store.set(true, forKey: "featuresChosen")
+            if store.object(forKey: "speechLanguage") == nil { store.set("af", forKey: "speechLanguage") }
+        } else {
+            store.set(Feature.starter.map(\.rawValue), forKey: "features")
+        }
+    }
+    var features = Set(Settings.saved("features", [String]()).compactMap(Feature.init)) { didSet { put("features", features.map(\.rawValue).sorted()) } }
+    /// The welcome screen has been answered.
+    var featuresChosen = Settings.saved("featuresChosen", false) { didSet { put("featuresChosen", featuresChosen) } }
+    func has(_ f: Feature) -> Bool { features.contains(f) }
+
     // Look
     var theme = Theme.named(Settings.store.string(forKey: "theme")) { didSet { put("theme", theme.id) } }
     /// nil: the theme's own.
@@ -26,6 +44,8 @@ import SwiftUI
     var ears = Settings.saved("ears", true) { didSet { put("ears", ears) } }
     var earItems = Set(Settings.saved("earItems", EarKind.choices.map(\.rawValue)).compactMap(EarKind.init)) { didSet { put("earItems", earItems.map(\.rawValue).sorted()) } }
     var clock = Settings.saved("clock", true) { didSet { put("clock", clock) } }
+    var minecraft = Settings.saved("minecraft", true) { didSet { put("minecraft", minecraft) } }
+    var minecraftAlerts = Settings.saved("minecraftAlerts", true) { didSet { put("minecraftAlerts", minecraftAlerts) } }
     var loadStrip = Settings.saved("loadStrip", true) { didSet { put("loadStrip", loadStrip) } }
     var albumFlow = Settings.saved("albumFlow", true) { didSet { put("albumFlow", albumFlow) } }
     var albumStyle = AlbumStyle(rawValue: Settings.saved("albumStyle", "")) ?? .circles { didSet { put("albumStyle", albumStyle.rawValue) } }
@@ -43,6 +63,13 @@ import SwiftUI
 
     // Alerts
     var songAlerts = Settings.saved("songAlerts", true) { didSet { put("songAlerts", songAlerts) } }
+    var slackAlerts = Settings.saved("slackAlerts", true) { didSet { put("slackAlerts", slackAlerts) } }
+    var slackPreviews = Settings.saved("slackPreviews", true) { didSet { put("slackPreviews", slackPreviews) } }
+    var slackAllAlerts = Settings.saved("slackAllAlerts", false) { didSet { put("slackAllAlerts", slackAllAlerts) } }
+    var homelabAlerts = Settings.saved("homelabAlerts", true) { didSet { put("homelabAlerts", homelabAlerts) } }
+    var accuratePass = Settings.saved("accuratePass", true) { didSet { put("accuratePass", accuratePass) } }
+    var speechLanguage = Settings.saved("speechLanguage", "auto") { didSet { put("speechLanguage", speechLanguage) } }
+    var keepAudio = Settings.saved("keepAudio", true) { didSet { put("keepAudio", keepAudio) } }
     var agentAlerts = Settings.saved("agentAlerts", true) { didSet { put("agentAlerts", agentAlerts) } }
 
     // General
@@ -62,7 +89,9 @@ import SwiftUI
     // MARK: derived
 
     /// Settings can never be hidden: it is the way back.
-    var tabs: [NotchTab] { tabOrder.filter { $0 == .settings || !hiddenTabs.contains($0) } }
+    var tabs: [NotchTab] {
+        tabOrder.filter { t in t == .settings || (!hiddenTabs.contains(t) && (t.features.map { !$0.isDisjoint(with: features) } ?? true)) }
+    }
     func tab(after t: NotchTab, by step: Int) -> NotchTab? {
         guard let i = tabs.firstIndex(of: t) else { return tabs.first }
         return tabs.indices.contains(i + step) ? tabs[i + step] : nil
@@ -135,13 +164,14 @@ enum MotionStyle: String, CaseIterable {
 
 /// What the ears beside the closed notch show; the first one that applies wins.
 enum EarKind: String, CaseIterable {
-    case recording, music, agents, stats, none
-    static let choices: [EarKind] = [.recording, .music, .agents, .stats]
+    case recording, music, agents, desktop, stats, none
+    static let choices: [EarKind] = [.recording, .music, .agents, .desktop, .stats]
     var title: String {
         switch self {
         case .recording: "Recording"
         case .music: "Music"
         case .agents: "Agents"
+        case .desktop: "Desktop PC"
         case .stats: "CPU and memory"
         case .none: "Nothing"
         }
@@ -151,6 +181,7 @@ enum EarKind: String, CaseIterable {
         case .recording: "record.circle"
         case .music: "music.note"
         case .agents: "square.stack.3d.up"
+        case .desktop: "desktopcomputer"
         case .stats: "cpu"
         case .none: "minus"
         }
@@ -163,6 +194,7 @@ enum EarKind: String, CaseIterable {
         case .music: 78
         case .agents, .none: 64
         case .stats: 68
+        case .desktop: 90
         }
     }
     /// Space between the ears' contents and the notch's ends.
@@ -174,6 +206,7 @@ enum EarKind: String, CaseIterable {
         case .music: 46
         case .agents: 44
         case .stats: 48
+        case .desktop: 56
         case .none: 0
         }
     }

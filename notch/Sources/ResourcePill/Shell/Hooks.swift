@@ -34,9 +34,10 @@ extension AppModel {
         guard settings.ears else { return .none }
         for k in EarKind.choices where settings.earItems.contains(k) {
             switch k {
-            case .recording: if isRecording { return k }
-            case .music: if settings.performance.background, isPlaying { return k }
-            case .agents: if settings.performance.background, runningAgents > 0 { return k }
+            case .recording: if settings.has(.meetings), isRecording { return k }
+            case .music: if settings.has(.music), settings.performance.background, isPlaying { return k }
+            case .agents: if settings.has(.paseo), settings.performance.background, runningAgents > 0 { return k }
+            case .desktop: if settings.has(.desktop), desktop.status == .ok, desktop.stats != nil { return k }
             case .stats: return k
             case .none: break
             }

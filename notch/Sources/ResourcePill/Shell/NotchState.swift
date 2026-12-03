@@ -28,7 +28,19 @@ import SwiftUI
     var rich: Bool { !plain && model.settings.performance == .high }
     var ear: EarKind { model.earKind }
     /// Width of each ear.
-    var earWidth: CGFloat { model.settings.clock ? ear.besideClock : ear.width }
+    /// The Minecraft chip sits by the clock and Kuumba's on the other side, so both ears grow by the
+    /// larger of the two, not their sum: the notch stays centred without pushing into the menu bar.
+    /// Never over another app's menu bar icon or menu: chips go first, then the ears narrow.
+    var earWidth: CGFloat {
+        let left: CGFloat = showsMinecraft ? MinecraftChip.width + 8 : 0
+        let right: CGFloat = showsKuumba ? KuumbaChip.width + 6 : 0
+        return model.menuBar.cap(baseEar + max(left, right))
+    }
+    private var baseEar: CGFloat { model.settings.clock ? ear.besideClock : ear.width }
+    private var room: CGFloat { model.menuBar.cap(.infinity) }
+    /// Beside the clock once the server has ever answered, and only if it fits.
+    var showsMinecraft: Bool { model.settings.has(.minecraft) && model.settings.clock && model.settings.minecraft && model.minecraft.known && baseEar + MinecraftChip.width + 8 <= room }
+    var showsKuumba: Bool { model.settings.has(.kuumba) && model.kuumba.hasToken && baseEar + KuumbaChip.width + 6 <= room }
     var metrics: NotchMetrics { metrics(for: phase) }
     func metrics(for p: Phase) -> NotchMetrics {
         switch p {

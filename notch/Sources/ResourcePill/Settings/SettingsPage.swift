@@ -2,9 +2,10 @@ import SwiftUI
 
 struct SettingsPage: View {
     enum Section: String, CaseIterable {
-        case look, motion, notch, tabs, alerts, general
+        case features, look, motion, notch, tabs, alerts, general
         var symbol: String {
             switch self {
+            case .features: "square.grid.2x2"
             case .look: "paintpalette"
             case .motion: "wind"
             case .notch: "macbook"
@@ -39,6 +40,8 @@ struct SettingsPage: View {
                 LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 12)
             })
         }
+        .onAppear { if !model.settings.featuresChosen { section = .features } }
+        .holdsOpen(model, typing: false)
     }
 
     private func sideButton(_ s: Section) -> some View {
@@ -63,6 +66,8 @@ struct SettingsPage: View {
         @Bindable var s = model.settings
         @Bindable var recorder = model.recorder
         switch section {
+        case .features:
+            FeaturesSettings(model: model)
         case .look:
             ThemeGallery(settings: s, cover: model.coverColors)
             SettingsCard(title: "Colour") {
@@ -114,10 +119,39 @@ struct SettingsPage: View {
                 ToggleRow(title: "Live captions", note: "What is being said while recording.", on: $recorder.captions)
                 ToggleRow(title: "Agents", note: "When one finishes or fails. Requests for you always show.", on: $s.agentAlerts)
             }
+            SettingsCard(title: "Slack") {
+                ToggleRow(title: "Messages", note: "Direct messages and mentions of you.", on: $s.slackAlerts)
+                if s.slackAlerts {
+                    ToggleRow(title: "Show the words", note: "Off: only who wrote, and where.", on: $s.slackPreviews)
+                    ToggleRow(title: "Every channel message", on: $s.slackAllAlerts)
+                }
+            }
+            SettingsCard(title: "Homelab") {
+                ToggleRow(title: "Minecraft beside the clock", note: "Players online, checked every 2 minutes.", on: $s.minecraft)
+                ToggleRow(title: "When Minecraft changes", note: "Goes down, comes back up, or friends outside can't join.", on: $s.minecraftAlerts)
+                ToggleRow(title: "When it is overworked", note: "Very busy, hot, short of memory, a drive nearly full, on battery or unreachable.", on: $s.homelabAlerts)
+            }
             SettingsCard(title: "Meetings") {
                 ToggleRow(title: "Summarise recordings", note: "On this Mac. Downloads about 2.6 GB once.", on: $recorder.summaries)
+                ToggleRow(title: "Accurate pass", note: RecorderStore.accurateReady ? "After each recording, Fluister Turbo transcribes it again on the GPU: Afrikaans and English, also mixed." : "Needs the Fluister model: run mac/tools/setup-fluister.sh once.", on: $s.accuratePass)
+                if s.accuratePass {
+                    SettingsRow(title: "Spoken") { PillPicker(options: [("af", "Afrikaans + English"), ("en", "English"), ("auto", "Detect")], value: $s.speechLanguage) }
+                }
+                ToggleRow(title: "Keep the audio", note: "Saved as recording.wav beside the transcript, about 115 MB an hour.", on: $s.keepAudio)
             }
         case .general:
+            SettingsCard(title: "Kuumba telemetry") {
+                KuumbaTokenField(model: model)
+            }
+            SettingsCard(title: "Menu bar icons") {
+                SettingsRow(title: model.menuBar.trusted ? "On: the pill keeps clear of them" : "Needs Accessibility permission",
+                            note: model.menuBar.trusted ? "\(model.menuBar.icons.count) icons from other apps, shown in the open pill's header." : "So the pill can see where other apps' icons are, never cover them, and open them for you. It only reads their positions.") {
+                    if !model.menuBar.trusted { Button("Allow…") { model.menuBar.openSettings() }.buttonStyle(PillButton(prominent: true)) }
+                }
+            }
+            SettingsCard(title: "Updates") {
+                UpdatesRow(updater: model.updater)
+            }
             SettingsCard(title: "Performance") {
                 SettingsRow(title: "Mode", note: s.performance.note) { PillPicker(options: Performance.allCases.map { ($0, $0.title) }, value: $s.performance) }
             }
@@ -372,5 +406,34 @@ private struct TabsEditor: View {
                 offset = d.translation.height - CGFloat(want - startIndex) * row
             }
             .onEnded { _ in withAnimation(.spring(duration: 0.3, bounce: 0.2)) { (dragged, offset) = (nil, 0) } }
+    }
+}
+
+
+/// Follows GitHub: what's running, and what's coming.
+private struct UpdatesRow: View {
+    @Bindable var updater: Updater
+    @Environment(\.theme) private var theme
+    var body: some View {
+        ToggleRow(title: "Install updates automatically", note: "Built on this Mac when something new is pushed, and swapped in when you're not recording.", on: $updater.auto)
+        SettingsRow(title: words, note: updater.version.isEmpty ? "" : "Running " + updater.version) {
+            switch updater.state {
+            case .checking, .building: ProgressView().controlSize(.small)
+            case .available: Button("Update now") { Task { await updater.install(manual: true) } }.buttonStyle(PillButton(prominent: true))
+            case .ready: EmptyView()
+            default: Button("Check now") { Task { await updater.check() } }.buttonStyle(PillButton())
+            }
+        }
+    }
+    private var words: String {
+        switch updater.state {
+        case .off(let why): why
+        case .checking: "Checking…"
+        case .upToDate: "Up to date"
+        case .available(let v): "Update available (\(v))"
+        case .building: "Building the update…"
+        case .ready: "Ready: restarts when you're not recording"
+        case .failed(let why): why
+        }
     }
 }

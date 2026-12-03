@@ -7,12 +7,20 @@ struct Ears: View {
         let kind = state.ear
         HStack(spacing: 0) {
             if state.model.settings.clock {
-                Clock(settings: state.model.settings).modifier(AlbumPill(on: pills)).padding(.leading, EarKind.margin).frame(width: state.earWidth, height: state.notch.height, alignment: .leading)
+                HStack(spacing: 8) {
+                    Clock(settings: state.model.settings)
+                    if state.showsMinecraft { MinecraftChip(mc: state.model.minecraft).transition(.blurReplace) }
+                }
+                .modifier(AlbumPill(on: pills)).padding(.leading, EarKind.margin).frame(width: state.earWidth, height: state.notch.height, alignment: .leading).clipped()
             } else {
                 side(kind, left: true)
             }
             Color.clear.frame(width: state.notch.width)
-            side(kind, left: false)
+            ZStack(alignment: .leading) {
+                side(kind, left: false)
+                if state.showsKuumba { KuumbaChip(model: state.model).padding(.leading, 8) }
+            }
+            .frame(width: state.earWidth).clipped()
         }
         .frame(height: state.notch.height)
         .animation(state.openAnimation, value: kind)
@@ -74,6 +82,8 @@ private struct EarContent: View {
                 EarContent(kind: .agents, left: false, model: model)
             }
             .environment(\.besideClock, false) // the two plain halves, not this again
+        case .desktop where besideClock: DesktopEar(pc: model.desktop, left: true, both: true)
+        case .desktop: DesktopEar(pc: model.desktop, left: left)
         case .stats where besideClock: Rings(cpu: model.stats.cpu, memory: model.stats.memory.fraction, outer: accent(0), inner: accent(1))
         case .recording: if left { RecorderEar(model: model) } else { RecorderBars(model: model) }
         case .music: if left { MusicEar(model: model) } else { MusicBars(model: model) }

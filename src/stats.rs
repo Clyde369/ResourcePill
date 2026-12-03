@@ -43,6 +43,7 @@ pub struct Snap {
     pub disk_label: String, // busiest drive, e.g. "DISK C:"
     pub vram_used: f64, // bytes of dedicated GPU memory in use (all processes)
     pub temp: [Option<f64>; 5], // °C per metric slot: CPU, GPU, busiest DISK (RAM/NET unused)
+    pub disks: Vec<(String, f32, Option<f64>)>, // every physical drive: "Disk 0 (C:)", active 0..1, °C
 }
 
 pub struct Shared {
@@ -60,7 +61,7 @@ pub fn spawn(shared: Arc<Shared>, notify: impl Fn() + Send + 'static) -> mpsc::S
     std::thread::spawn(move || {
         let mut s: Option<Sampler> = None;
         loop {
-            if shared.visible.load(Ordering::Relaxed) {
+            if shared.visible.load(Ordering::Relaxed) || crate::share::wanted() {
                 let sm = s.get_or_insert_with(Sampler::new);
                 let sel = shared.selected.load(Ordering::Relaxed);
                 // A failure inside a counter/OS call must never take the app down: drop and rebuild.
@@ -415,6 +416,7 @@ impl Sampler {
         for d in &mut disks {
             d.temp = self.drive_temps.get(&d.index()).copied();
         }
+        s.disks = disks.iter().map(|d| (d.long(), (d.active / 100.0) as f32, d.temp)).collect();
         let (dr, dw) = disks.iter().fold((0.0, 0.0), |(r, w), d| (r + d.read, w + d.write));
         let busiest = disks.iter().max_by(|a, b| a.active.total_cmp(&b.active));
         let active = busiest.map_or(0.0, |d| d.active);

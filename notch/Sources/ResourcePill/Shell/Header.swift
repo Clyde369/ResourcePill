@@ -8,9 +8,9 @@ struct Header: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            HStack(spacing: 2) {
+            HStack(spacing: state.model.settings.tabs.count > 8 ? 0 : 2) {
                 ForEach(state.model.settings.tabs) { tab in
-                    TabButton(tab: tab, selected: tab == state.model.tab, badge: state.badges.contains(tab), space: space, plain: state.plain) { state.select(tab) }
+                    TabButton(tab: tab, selected: tab == state.model.tab, badge: state.badges.contains(tab) || (tab == .kuumba && state.model.kuumba.unseen), space: space, plain: state.plain, compact: state.model.settings.tabs.count > 6) { state.select(tab) }
                 }
                 Spacer(minLength: 0)
             }
@@ -33,6 +33,7 @@ struct Header: View {
                 TimelineView(.everyMinute) { t in
                     Text(state.model.settings.time(t.date)).font(.system(size: 12, weight: .medium, design: .rounded)).monospacedDigit().foregroundStyle(.white.opacity(0.68))
                 }
+                if state.model.settings.has(.menuBar) { MenuBarTray(model: state.model, close: actions.close) }
                 ModeButton(settings: state.model.settings)
                 PinButton(pinned: state.pinned, action: actions.pin)
             }
@@ -51,6 +52,7 @@ private struct TabButton: View {
     var badge: Bool
     var space: Namespace.ID
     var plain: Bool
+    var compact = false
     var action: () -> Void
     @State private var hover = false
     @Environment(\.theme) private var theme
@@ -62,7 +64,7 @@ private struct TabButton: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(selected ? .white : .white.opacity(hover ? 0.9 : 0.55))
                 .symbolEffect(.bounce.down, options: .speed(1.4), value: plain ? false : selected)
-                .frame(width: 36, height: 25)
+                .frame(width: compact ? 26 : 36, height: 25)
                 .background {
                     if selected {
                         Capsule().fill(.white.opacity(0.17))

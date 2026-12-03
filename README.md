@@ -51,12 +51,28 @@ There is no download for Mac yet, so your Mac builds it. This needs an internet 
    ```
    The first line closes an older copy if one is running.
 
-Point at the notch to open it, or press `Ctrl+Option+N`. macOS asks for the microphone, system audio and the Documents folder the first time you record; allow them.
+Point at the notch to open it, or press `Ctrl+Option+N`.
+
+**Pick your features first.** On the first start the pill opens on **Settings → Features**: tick what you want, then press **Start the pill**. The clock, CPU, memory, disk and battery are always there; everything else is optional, and anything off doesn't run at all:
+
+| Feature | What it needs |
+|---|---|
+| Music | Nothing (macOS asks to control your music app) |
+| Meetings | The microphone; about 2.6 GB of models, downloaded once |
+| Menu bar icons | Accessibility permission |
+| Paseo agents, Ask Claude or GPT | The [Paseo](https://paseo.sh) app, signed in to Claude or Codex |
+| Slack | Sign in to your workspace |
+| Kuumba telemetry | Your telemetry server's address and an operator token |
+| Home server | A Linux server you can SSH into with a key: its address and user |
+| Minecraft server, God Mode | That server running `homelab/minecraft/kc` (see `homelab/minecraft/install.sh`) |
+| Windows PC stats | ResourcePill on the PC with *Share stats with my Mac* on, and its pairing code |
+
+Server addresses and names are typed in on that page and stay on your Mac. Change anything later in the same place.
 
 - **First recording** downloads about 560 MB of speech models, once. **The first summary** downloads about 2.6 GB, once. Transcripts and summaries are made on your Mac.
 - **Start at login:** Settings → General → Open at login.
 - **Paseo, Claude and GPT (optional):** install [Paseo](https://paseo.sh) and sign in to Claude or Codex there. The Paseo and Ask pages then work; no API keys. What you send on those pages goes to that provider.
-- **Update:** in `ResourcePill-mac`, run `git pull`, then steps 3 (from `cd`) and 4 again. macOS may ask for the permissions again.
+- **Updates are automatic.** The pill watches this branch on GitHub. When something new is pushed it pulls it into `ResourcePill-mac`, builds it in the background at low priority, and restarts into it when you're not recording (if the new version doesn't start, it puts the old one back). See or change this in Settings → General → Updates. It never overwrites files you changed yourself in `ResourcePill-mac`; keep that folder where you cloned it.
 - **Quit:** Settings → General → Quit. **Uninstall:** quit, then delete `/Applications/ResourcePill.app` and `~/Library/Application Support/ResourcePill` (the models). Your recordings in `Documents/ResourcePill` stay.
 
 The rest of this page describes the Windows app.

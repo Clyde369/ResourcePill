@@ -38,7 +38,6 @@ import SwiftUI
     func start() {
         guard !running else { return }
         running = true
-        volume.start()
         helper.onMessage = { [weak self] in self?.handle($0) }
         helper.onExit = { [weak self] in self?.helperExited() }
         watchPlayers()

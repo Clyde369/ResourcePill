@@ -9,6 +9,14 @@ import SwiftUI
     let music = MusicStore()
     let paseo = PaseoStore()
     let recorder = RecorderStore()
+    let slack = SlackStore()
+    let kuumba = KuumbaStore()
+    let homelab = HomelabStore()
+    let minecraft = MinecraftStore()
+    let god = GodStore()
+    let desktop = DesktopStore()
+    let menuBar = MenuBarIcons()
+    let updater = Updater()
 
     /// The open page. Any view may set it.
     var tab = NotchTab(rawValue: Settings.store.string(forKey: "tab") ?? "") ?? .home {
@@ -34,19 +42,37 @@ import SwiftUI
         }
         stats.start()
         recorder.start()
-        pace(open: false)
+        sync()
+    }
+
+    /// Starts what's switched on and stops the rest. Call after changing features.
+    func sync() {
+        let f = settings.features
+        f.contains(.slack) ? slack.start() : slack.stop()
+        f.contains(.kuumba) ? kuumba.start() : kuumba.stop()
+        f.contains(.homelab) ? homelab.start() : homelab.stop()
+        f.contains(.minecraft) ? minecraft.start() : minecraft.stop()
+        f.contains(.desktop) ? desktop.start() : desktop.stop()
+        f.contains(.menuBar) ? menuBar.start() : menuBar.stop()
+        if !settings.tabs.contains(tab) { tab = .home }
+        pace(open: isOpen)
     }
 
     /// Fits everything to the chosen mode. In Low the music and Paseo helpers only run while needed.
+    @ObservationIgnored private var isOpen = false
     func pace(open: Bool) {
+        isOpen = open
         let p = settings.performance
+        let wantMusic = settings.has(.music), wantPaseo = settings.has(.paseo) || settings.has(.ask)
+        (slack.open, slack.performance) = (open, p)
+        (homelab.open, homelab.performance) = (open && tab == .homelab, p)
         stats.every = p.stats
         music.pace = p.musicPace
         paseo.batch = p.paseoBatch
         rest?.cancel()
         if p.background || open || paseo.answering {
-            music.start()
-            paseo.start()
+            wantMusic ? music.start() : music.stop()
+            wantPaseo ? paseo.start() : paseo.stop()
         } else {
             rest = after(resting ? 15 : 0) { [weak self] in
                 self?.music.stop()
@@ -61,13 +87,19 @@ import SwiftUI
     func stop() {
         stats.stop()
         recorder.stop()
+        slack.stop()
+        kuumba.stop()
+        homelab.stop()
+        minecraft.stop()
+        desktop.stop()
+        menuBar.stop()
         paseo.stop()
         music.stop()
     }
 }
 
 enum NotchTab: String, CaseIterable, Identifiable {
-    case home, music, paseo, ask, recorder, settings
+    case home, music, paseo, ask, slack, kuumba, homelab, recorder, settings
     var id: String { rawValue }
     var title: String { self == .paseo ? "Paseo" : rawValue.capitalized }
     var symbol: String {
@@ -76,6 +108,9 @@ enum NotchTab: String, CaseIterable, Identifiable {
         case .music: "music.note"
         case .paseo: "square.stack.3d.up"
         case .ask: "sparkles"
+        case .slack: "bubble.left.and.bubble.right"
+        case .kuumba: "stethoscope"
+        case .homelab: "server.rack"
         case .recorder: "waveform"
         case .settings: "gearshape"
         }
@@ -123,6 +158,10 @@ struct NotchAlert: Identifiable, Equatable {
                 let music = MusicStore.selfCheck()
                 if !music.isEmpty { print("FAILED music: \(music)"); exit(1) }
                 PaseoChecks.selfCheck()
+                SlackChecks.run()
+                SlackChecks.server()
+                KuumbaChecks.run()
+                HomelabChecks.run()
                 let rec = RecorderStore.selfCheck()
                 if !rec.isEmpty { print("FAILED recorder: \(rec)"); exit(1) }
                 return print("music, paseo, recorder: all good")
@@ -152,7 +191,23 @@ struct NotchAlert: Identifiable, Equatable {
         model.start()
         let shell = NotchShell(model: model)
         self.shell = shell
+        Watchdog.shared.describe = { [weak model, weak shell] in
+            guard let model else { return "" }
+            return "tab \(model.tab.rawValue), \(shell?.state.phase == .open ? "open" : "closed"), recorder \(model.recorder.phase), \(model.settings.performance.rawValue)"
+        }
+        Watchdog.shared.start()
         chimer = Chimer(settings: model.settings)
+        if !LiveTest.on {
+            model.updater.idle = { [weak model] in
+                guard let model else { return true }
+                return model.recorder.phase == .off && model.recorder.summarising == nil && !model.paseo.answering
+            }
+            model.updater.start()
+        }
+        if !model.settings.featuresChosen, !LiveTest.on {
+            model.tab = .settings
+            AlertCenter.shared.post(NotchAlert(symbol: "sparkles", tint: .yellow, title: "Welcome to ResourcePill", detail: "Pick the features you want", tab: .settings, sticky: true))
+        }
         if LiveTest.on { LiveTest.run(shell, model) }
     }
     /// macOS asks apps it only met in the background to quit (30 s after typing in a text field here,

@@ -6,6 +6,8 @@
 mod catalog;
 mod llm;
 mod scribe;
+#[path = "../../scribe/src/wav.rs"]
+mod wav;
 
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -18,7 +20,8 @@ use serde_json::{Value, json};
 
 #[derive(Debug, PartialEq)]
 enum Cmd {
-    Start,
+    Start { audio: bool, accurate: bool, language: String },
+    File { path: PathBuf, audio: bool, accurate: bool, language: String },
     Stop,
     Summarise(PathBuf),
     Quit,
@@ -30,10 +33,19 @@ enum Msg {
     Closed, // stdin ended: the app quit or crashed
 }
 
+fn yes(v: &Value) -> bool {
+    *v == json!(true) || *v == json!("1")
+}
+
+fn language(v: &Value) -> String {
+    v["language"].as_str().filter(|l| ["af", "en", "auto"].contains(l)).unwrap_or("af").into()
+}
+
 fn command(line: &str) -> Option<Cmd> {
     let v: Value = serde_json::from_str(line).ok()?;
     match v["cmd"].as_str()? {
-        "start" => Some(Cmd::Start),
+        "start" => Some(Cmd::Start { audio: yes(&v["audio"]), accurate: yes(&v["accurate"]), language: language(&v) }),
+        "file" => v["path"].as_str().filter(|p| p.starts_with('/')).map(|p| Cmd::File { path: p.into(), audio: yes(&v["audio"]), accurate: yes(&v["accurate"]), language: language(&v) }),
         "stop" => Some(Cmd::Stop),
         "summarise" => v["path"].as_str().map(|p| Cmd::Summarise(p.into())),
         "quit" => Some(Cmd::Quit),
@@ -104,12 +116,21 @@ fn main() {
     while !(quitting && recorder.is_none()) {
         let wait = if live { Duration::from_millis(80) } else { Duration::from_millis(500) };
         match rx.recv_timeout(wait) {
-            Ok(Msg::Cmd(Cmd::Start)) if recorder.is_none() && !quitting => {
+            Ok(Msg::Cmd(c @ (Cmd::Start { .. } | Cmd::File { .. }))) if recorder.is_none() && !quitting => {
+                let (audio, accurate, language, file) = match c {
+                    Cmd::Start { audio, accurate, language } => (audio, accurate, language, None),
+                    Cmd::File { path, audio, accurate, language } => (audio, accurate, language, Some(path)),
+                    _ => unreachable!(),
+                };
                 let wake = tx.clone();
                 // for tests only: a wav file instead of the microphone and the Mac's sound,
                 // and another folder instead of the user's Documents
                 let options = Options {
                     test_wav: std::env::var_os("RP_TEST_WAV").map(PathBuf::from),
+                    audio,
+                    accurate,
+                    language,
+                    file,
                     recordings: std::env::var_os("RP_RECORDINGS").map(PathBuf::from),
                     denied: "No sound to record: allow this app under System Settings → Privacy & Security → Microphone, then press record again",
                 };
@@ -117,7 +138,7 @@ fn main() {
                     let _ = wake.send(Msg::Wake);
                 }));
             }
-            Ok(Msg::Cmd(Cmd::Start)) => {}
+            Ok(Msg::Cmd(Cmd::Start { .. } | Cmd::File { .. })) => {}
             Ok(Msg::Cmd(Cmd::Stop)) => {
                 if let Some(r) = &recorder {
                     r.stop();
@@ -150,7 +171,7 @@ fn main() {
                 send(event(Ev::Failed("The recorder stopped unexpectedly. Lines heard so far are saved.".into())));
                 over = true;
             }
-            if live && !over && metered.elapsed() >= Duration::from_millis(80) {
+            if live && !over && metered.elapsed() >= Duration::from_millis(125) {
                 metered = Instant::now();
                 send(json!({"event": "level", "value": (r.level() * 1000.0).round() / 1000.0}));
             }
@@ -171,7 +192,11 @@ mod tests {
 
     #[test]
     fn commands_are_read() {
-        assert_eq!(command(r#"{"cmd":"start"}"#), Some(Cmd::Start));
+        assert_eq!(command(r#"{"cmd":"start"}"#), Some(Cmd::Start { audio: false, accurate: false, language: "af".into() }));
+        assert_eq!(command(r#"{"cmd":"start","audio":"1","accurate":"1","language":"en"}"#), Some(Cmd::Start { audio: true, accurate: true, language: "en".into() }));
+        assert_eq!(command(r#"{"cmd":"start","language":"rm -rf"}"#), Some(Cmd::Start { audio: false, accurate: false, language: "af".into() }));
+        assert_eq!(command(r#"{"cmd":"file","path":"/a b/talk.m4a","accurate":"1"}"#), Some(Cmd::File { path: "/a b/talk.m4a".into(), audio: false, accurate: true, language: "af".into() }));
+        assert_eq!(command(r#"{"cmd":"file","path":"relative.m4a"}"#), None);
         assert_eq!(command(r#"{"cmd":"stop"}"#), Some(Cmd::Stop));
         assert_eq!(command(r#"{"cmd":"summarise","path":"/a b/transcript.md"}"#), Some(Cmd::Summarise("/a b/transcript.md".into())));
         assert_eq!(command(r#"{"cmd":"quit"}"#), Some(Cmd::Quit));

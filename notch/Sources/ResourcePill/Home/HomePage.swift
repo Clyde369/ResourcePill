@@ -16,13 +16,13 @@ struct HomePage: View {
                 NetworkTile(stats: s).frame(width: 236)
                 DiskTile(free: s.diskFree, total: s.diskTotal)
                 BatteryTile(battery: s.battery)
-                RecordTile(model: model).frame(width: 132)
+                if model.settings.has(.meetings) { RecordTile(model: model).frame(width: 132) } else { FeaturesTile(model: model).frame(width: 132) }
             }
             .frame(height: 88)
             HStack(spacing: 10) {
                 // MusicMini has buttons of its own, so the tile is not one
                 MusicMini(model: model).padding(.horizontal, 12).frame(maxWidth: .infinity, maxHeight: .infinity).tile()
-                PaseoTile(model: model).frame(maxWidth: .infinity)
+                ServersTile(model: model).frame(width: 300)
             }
             .frame(height: 72)
         }
@@ -288,29 +288,94 @@ private struct RecordTile: View {
     }
 }
 
-private struct PaseoTile: View {
+/// When Meetings is off: a way to the feature list.
+private struct FeaturesTile: View {
     var model: AppModel
-    @State private var hover = false
     @Environment(\.theme) private var theme
     var body: some View {
-        Button { model.tab = .paseo } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "square.stack.3d.up.fill").font(.system(size: 17, weight: .semibold)).foregroundStyle(theme.accent)
-                    .frame(width: 46, height: 46).background(theme.accent.opacity(0.16), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Paseo").font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.text)
-                    Text(model.paseoSummary ?? "Not connected").font(.system(size: 11)).foregroundStyle(theme.secondary).lineLimit(1)
-                        .contentTransition(.opacity).animation(.snappy, value: model.paseoSummary)
-                }
+        Button { model.tab = .settings } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                Image(systemName: "square.grid.2x2").font(.system(size: 18, weight: .semibold)).foregroundStyle(theme.accent)
                 Spacer(minLength: 0)
-                Image(systemName: "chevron.right").font(.system(size: 10, weight: .bold)).foregroundStyle(theme.secondary).offset(x: hover ? 2 : 0)
+                Text("Features").font(.system(size: 14, weight: .semibold)).foregroundStyle(theme.text)
+                Text("Add what you need").font(.system(size: 11)).foregroundStyle(theme.secondary)
             }
-            .padding(.horizontal, 13)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .tile(hover: hover)
+            .padding(12).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading).tile()
         }
         .buttonStyle(PressStyle())
-        .onHover { h in withAnimation(.snappy(duration: 0.2)) { hover = h } }
+    }
+}
+
+/// Everything running elsewhere at a glance: the homelab, Kuumba and Paseo. Each line opens its tab.
+private struct ServersTile: View {
+    var model: AppModel
+    @Environment(\.theme) private var theme
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            let f = model.settings.features
+            if f.isDisjoint(with: [.desktop, .homelab, .kuumba, .paseo]) {
+                Button { model.tab = .settings } label: {
+                    Label("Add servers and agents in Settings → Features", systemImage: "plus.circle").font(.system(size: 11)).foregroundStyle(theme.secondary)
+                }
+                .buttonStyle(PressStyle())
+            }
+            if f.contains(.desktop) { line(.homelab, "desktopcomputer", "PC", desktop.0, desktop.1) { model.homelab.section = 5 } }
+            if f.contains(.homelab) { line(.homelab, "server.rack", "Homelab", homelab.0, homelab.1) }
+            if f.contains(.kuumba) { line(.kuumba, "stethoscope", "Kuumba", kuumba.0, kuumba.1) }
+            if f.contains(.paseo) { line(.paseo, "square.stack.3d.up.fill", "Paseo", model.paseoSummary ?? "Not connected", model.paseoSummary == nil || model.paseo.summary.needsPermission > 0 ? .orange : model.runningAgents > 0 ? theme.accent : .green) }
+        }
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .tile()
+    }
+
+    private var homelab: (String, Color) {
+        let lab = model.homelab
+        switch lab.status {
+        case .ok:
+            guard let h = lab.health else { return ("Connected", .green) }
+            let parts = [h.cpu.map { "\(Int(($0 * 100).rounded()))%" }, h.cpuTemp.map { "\(Int($0))°" }].compactMap { $0 }
+            return (parts.isEmpty ? "Connected" : parts.joined(separator: " · "), LabWatchColor.of(h))
+        case .needsKey: return ("Sign in", .orange)
+        case .unreachable: return ("Not answering", .orange)
+        case .unknown: return ("Looking…", theme.secondary)
+        }
+    }
+    private var desktop: (String, Color) {
+        let pc = model.desktop
+        switch pc.status {
+        case .ok:
+            guard let s = pc.stats else { return ("Connected", .green) }
+            return ("CPU \(Int((s.cpu * 100).rounded()))% · GPU \(Int((s.gpu * 100).rounded()))% · RAM \(Int((s.ram * 100).rounded()))%", Load.next(.idle, score: s.load).color)
+        case .unpaired: return ("Pair", theme.secondary)
+        case .refused: return ("Pair again", .orange)
+        case .unreachable: return ("Off or asleep", theme.secondary)
+        case .unknown: return ("Looking…", theme.secondary)
+        }
+    }
+    private var kuumba: (String, Color) {
+        let k = model.kuumba
+        guard k.hasToken else { return ("Add token", theme.secondary) }
+        if k.problem != nil, k.updated == nil { return ("Can't read", .orange) }
+        if k.updated == nil { return ("Looking…", theme.secondary) }
+        let n = k.issues.count
+        return (n == 0 ? "No issues" : n == 1 ? "1 issue" : "\(n) issues", n == 0 ? .green : Color(hex: 0xFFB340))
+    }
+
+    private func line(_ tab: NotchTab, _ symbol: String, _ name: String, _ text: String, _ color: Color, also: (() -> Void)? = nil) -> some View {
+        Button { also?(); if tab == .homelab, also == nil, model.homelab.section == 5 { model.homelab.section = 0 }; model.tab = tab } label: {
+            HStack(spacing: 7) {
+                Image(systemName: symbol).font(.system(size: 11, weight: .semibold)).foregroundStyle(theme.accent).frame(width: 16)
+                Text(name).font(.system(size: 12, weight: .semibold)).foregroundStyle(theme.text)
+                Spacer(minLength: 4)
+                Circle().fill(color).frame(width: 6, height: 6)
+                Text(text).font(.system(size: 11)).monospacedDigit().foregroundStyle(theme.secondary).lineLimit(1).contentTransition(.numericText())
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(PressStyle())
+        .accessibilityLabel("\(name): \(text)")
+        .accessibilityHint("Opens \(name)")
     }
 }
 

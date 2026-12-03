@@ -10,6 +10,8 @@ mod fluid;
 #[cfg(target_os = "macos")]
 mod mac;
 mod scribe;
+#[path = "../../scribe/src/wav.rs"]
+mod wav;
 mod stats;
 
 use std::collections::VecDeque;

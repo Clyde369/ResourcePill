@@ -1,0 +1,367 @@
+#!/usr/bin/env python3
+"""kc: Minecraft server control, for the notch. Install as ~/bin/kc on the server laptop.
+
+    kc status | players | whitelist list | whitelist add NAME | whitelist remove NAME
+    kc start | stop | restart | restart-playit | logs [N] | kick NAME | op NAME | deop NAME
+    kc resetpassword NAME | selftest            (every command prints one line of JSON)
+
+Names must match ^[A-Za-z0-9_]{3,16}$ and never reach a shell: every program is run from a list of
+arguments. Passwords are never read or printed: not the RCON password (used, never shown) and not the
+login mod's password hashes (only the names are read).
+"""
+import datetime, hashlib, json, os, re, shutil, socket, struct, subprocess, sys, tempfile, time, uuid
+
+HOME = os.path.expanduser("~")
+
+
+def _conf():
+    """This server's own names, in ~/.config/kc.conf (DIR=, SERVICE=, PLAYIT=). Nothing personal in the code."""
+    out = {}
+    try:
+        with open(os.path.join(HOME, ".config", "kc.conf"), encoding="utf-8") as f:
+            for line in f:
+                k, _, v = line.strip().partition("=")
+                if k and not k.startswith("#"):
+                    out[k.strip()] = os.path.expanduser(v.strip())
+    except OSError:
+        pass
+    return out
+
+
+CONF = _conf()
+DIR = os.environ.get("KC_DIR") or CONF.get("DIR") or os.path.join(HOME, "minecraft")
+SERVICE = CONF.get("SERVICE", "minecraft")
+PLAYIT = CONF.get("PLAYIT", "playit")
+NAME = re.compile(r"^[A-Za-z0-9_]{3,16}$")
+
+
+class Fail(Exception):
+    pass
+
+
+def offline_uuid(name):
+    """Java's UUID.nameUUIDFromBytes("OfflinePlayer:" + name): what an offline server gives a player."""
+    b = bytearray(hashlib.md5(("OfflinePlayer:" + name).encode("utf-8")).digest())
+    b[6] = (b[6] & 0x0F) | 0x30  # version 3
+    b[8] = (b[8] & 0x3F) | 0x80  # IETF variant
+    return str(uuid.UUID(bytes=bytes(b)))
+
+
+def name(n):
+    if not NAME.match(n or ""):
+        raise Fail("Names are 3 to 16 letters, numbers or _")
+    return n
+
+
+def properties():
+    out = {}
+    try:
+        with open(os.path.join(DIR, "server.properties"), encoding="utf-8") as f:
+            for line in f:
+                if "=" in line and not line.lstrip().startswith("#"):
+                    k, v = line.rstrip("\n").split("=", 1)
+                    out[k.strip()] = v.strip()
+    except OSError:
+        pass
+    return out
+
+
+# ---------- RCON (Source protocol), to 127.0.0.1 only ----------
+
+def rcon(command):
+    p = properties()
+    if p.get("enable-rcon") != "true" or not p.get("rcon.password"):
+        raise Fail("RCON is off on the server")
+    port = int(p.get("rcon.port", "25575"))
+    def packet(i, kind, body):
+        data = struct.pack("<ii", i, kind) + body.encode("utf-8") + b"\0\0"
+        return struct.pack("<i", len(data)) + data
+    def read(s):
+        head = recv(s, 4)
+        (n,) = struct.unpack("<i", head)
+        data = recv(s, n)
+        i, kind = struct.unpack("<ii", data[:8])
+        return i, data[8:-2].decode("utf-8", "replace")
+    def recv(s, n):
+        b = b""
+        while len(b) < n:
+            c = s.recv(n - len(b))
+            if not c:
+                raise Fail("The server closed RCON")
+            b += c
+        return b
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+            s.sendall(packet(1, 3, p["rcon.password"]))
+            i, _ = read(s)
+            if i == -1:
+                raise Fail("RCON refused its password")
+            s.sendall(packet(2, 2, command))
+            _, text = read(s)
+            return re.sub(r"§.", "", text).strip()
+    except (OSError, struct.error) as e:
+        raise Fail("RCON isn't answering (%s)" % type(e).__name__)
+
+
+def online():
+    """Names online now, from RCON's list."""
+    text = rcon("list")
+    # "There are 2 of a max of 20 players online: Steve, Alex"
+    after = text.split(":", 1)[1] if ":" in text else ""
+    return [n.strip() for n in after.split(",") if NAME.match(n.strip())]
+
+
+# ---------- the server ----------
+
+def unit(service):
+    r = subprocess.run(["systemctl", "show", service, "--property=ActiveState,SubState,ActiveEnterTimestampMonotonic,MemoryCurrent"],
+                       capture_output=True, text=True, timeout=10)
+    v = dict(l.split("=", 1) for l in r.stdout.splitlines() if "=" in l)
+    up = None
+    try:
+        since = int(v.get("ActiveEnterTimestampMonotonic", "0")) / 1e6
+        if since > 0 and v.get("ActiveState") == "active":
+            up = int(time.clock_gettime(time.CLOCK_MONOTONIC) - since)
+    except ValueError:
+        pass
+    mem = v.get("MemoryCurrent", "")
+    return {"state": v.get("ActiveState", "unknown"), "sub": v.get("SubState", ""), "uptime": up, "memory": int(mem) if mem.isdigit() else None}
+
+
+def ping(host="127.0.0.1", port=25565):
+    """A Minecraft status ping. Returns the server's answer, or None."""
+    def varint(n):
+        out = b""
+        while True:
+            b = n & 0x7F
+            n >>= 7
+            out += bytes([b | (0x80 if n else 0)])
+            if not n:
+                return out
+    def read_varint(s):
+        n = shift = 0
+        while True:
+            b = s.recv(1)
+            if not b:
+                raise OSError("closed")
+            n |= (b[0] & 0x7F) << shift
+            shift += 7
+            if not b[0] & 0x80:
+                return n
+    try:
+        with socket.create_connection((host, port), timeout=4) as s:
+            h = host.encode()
+            body = varint(0) + varint(754) + varint(len(h)) + h + struct.pack(">H", port) + varint(1)
+            s.sendall(varint(len(body)) + body + b"\x01\x00")
+            read_varint(s)
+            read_varint(s)
+            n = read_varint(s)
+            data = b""
+            while len(data) < n:
+                c = s.recv(n - len(data))
+                if not c:
+                    break
+                data += c
+            j = json.loads(data.decode("utf-8", "replace"))
+            return {"online": j.get("players", {}).get("online", 0), "max": j.get("players", {}).get("max", 0)}
+    except (OSError, ValueError):
+        return None
+
+
+def sudo(*args):
+    r = subprocess.run(["sudo", "-n", "systemctl", *args], capture_output=True, text=True, timeout=60)
+    if r.returncode != 0:
+        if "password" in r.stderr.lower():
+            raise Fail("The sudoers rule for %s isn't installed" % SERVICE)
+        raise Fail("systemctl %s failed" % " ".join(args))
+
+
+def warn_and_wait(verb):
+    try:
+        names = online()
+    except Fail:
+        names = []
+    if names:
+        rcon("say Server will %s in 30 seconds." % verb)
+        time.sleep(30)
+    return names
+
+
+# ---------- whitelist ----------
+
+def wl_path():
+    return os.path.join(DIR, "whitelist.json")
+
+
+def wl_read():
+    try:
+        with open(wl_path(), encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, list) else []
+    except FileNotFoundError:
+        return []
+    except ValueError:
+        raise Fail("whitelist.json isn't valid JSON; it was left as it is")
+
+
+def wl_write(entries):
+    path = wl_path()
+    if os.path.exists(path):
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        shutil.copy2(path, path + ".bak-" + stamp)
+        backups = sorted(f for f in os.listdir(DIR) if f.startswith("whitelist.json.bak-"))
+        for old in backups[:-20]:  # the last 20 are kept
+            os.remove(os.path.join(DIR, old))
+    fd, tmp = tempfile.mkstemp(dir=DIR, prefix=".whitelist.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(entries, f, indent=2)
+            f.write("\n")
+        with open(tmp, encoding="utf-8") as f:
+            json.load(f)  # it reads back as JSON before it replaces anything
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+
+
+def wl_apply():
+    try:
+        rcon("whitelist reload")
+        return {"applied": True}
+    except Fail as e:
+        return {"applied": False, "note": "Saved. It applies when the server restarts (%s)." % e}
+
+
+def registered():
+    """Names that have registered with Sol's AuthLogin. Only the names: never the hashes."""
+    world = properties().get("level-name", "world") or "world"
+    for rel in ("solsauthlogin/credentials.json", "config/solsauthlogin/credentials.json", "world/solsauthlogin/credentials.json", os.path.join(world, "solsauthlogin/credentials.json")):
+        p = os.path.join(DIR, rel)
+        if os.path.exists(p):
+            try:
+                with open(p, encoding="utf-8") as f:
+                    data = json.load(f)
+            except (OSError, ValueError):
+                return None
+            if isinstance(data, dict):
+                keys = list(data.keys())
+                names = [k for k in keys if NAME.match(k)] or [v.get("name") or v.get("username") for v in data.values() if isinstance(v, dict)]
+            else:
+                names = [e.get("name") or e.get("username") for e in data if isinstance(e, dict)]
+            return sorted({n for n in names if isinstance(n, str) and NAME.match(n)})
+    return None
+
+
+# ---------- logs ----------
+
+IP = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b|\[[0-9a-fA-F:]+\](?::\d+)?")
+
+
+def logs(n):
+    try:
+        with open(os.path.join(DIR, "logs", "latest.log"), encoding="utf-8", errors="replace") as f:
+            lines = f.readlines()[-4000:]
+    except OSError:
+        return []
+    keep = []
+    for l in lines:
+        low = l.lower()
+        # anything that could carry a password is left out, whatever it is
+        if any(w in low for w in ("/login", "/register", "password", "passwd", "auth_admin")):
+            continue
+        if "joined the game" in l or "left the game" in l or " ERROR" in l or "Exception" in l or "lost connection" in l:
+            keep.append(IP.sub("[address]", l.rstrip())[:300])
+    return keep[-n:]
+
+
+# ---------- commands ----------
+
+def run(args):
+    if not args:
+        raise Fail("No command")
+    c = args[0]
+    if c == "status":
+        s, p = unit(SERVICE), unit(PLAYIT)
+        game = ping()
+        props = properties()
+        rcon_ok = props.get("enable-rcon") == "true" and bool(props.get("rcon.password"))
+        try:
+            names = online() if s["state"] == "active" and rcon_ok else []
+        except Fail:
+            names, rcon_ok = [], False
+        return {"server": s, "playit": p, "ping": game, "players": names, "rcon": rcon_ok, "world": props.get("level-name", ""), "whitelist": props.get("white-list") == "true"}
+    if c == "players":
+        return {"online": online(), "registered": registered()}
+    if c == "whitelist" and len(args) >= 2:
+        if args[1] == "list":
+            return {"whitelist": [{"name": e.get("name"), "uuid": e.get("uuid"), "offline": e.get("uuid") == offline_uuid(e.get("name", ""))} for e in wl_read() if isinstance(e, dict)]}
+        if args[1] in ("add", "remove") and len(args) == 3:
+            n = name(args[2])
+            entries = [e for e in wl_read() if isinstance(e, dict)]
+            if args[1] == "add":
+                # exact, case-sensitive names, each with its offline ID; never looked up on Mojang
+                entries = [e for e in entries if e.get("name") != n] + [{"uuid": offline_uuid(n), "name": n}]
+            else:
+                if not any(e.get("name") == n for e in entries):
+                    raise Fail("%s isn't on the whitelist" % n)
+                entries = [e for e in entries if e.get("name") != n]
+            wl_write(entries)
+            return wl_apply()
+    if c == "start":
+        sudo("start", SERVICE)
+        return {"started": True}
+    if c in ("stop", "restart"):
+        kicked = warn_and_wait("stop" if c == "stop" else "restart")
+        sudo(c, SERVICE)
+        return {c: True, "players": len(kicked)}
+    if c == "restart-playit":
+        sudo("restart", PLAYIT)
+        return {"restarted": True}
+    if c == "logs":
+        n = int(args[1]) if len(args) > 1 and args[1].isdigit() else 30
+        return {"lines": logs(min(max(n, 1), 200))}
+    if c in ("kick", "op", "deop", "resetpassword") and len(args) == 2:
+        n = name(args[1])
+        if c in ("kick", "op") and n not in online():
+            # an op given to someone offline could be looked up on Mojang: only while they are here
+            raise Fail("%s isn't online right now" % n)
+        cmd = {"kick": "kick %s", "op": "op %s", "deop": "deop %s", "resetpassword": "auth_admin unregister %s"}[c] % n
+        return {"answer": rcon(cmd)[:200]}
+    if c == "selftest":
+        return selftest()
+    raise Fail("Unknown command")
+
+
+def selftest():
+    assert offline_uuid("Steve") == "5627dd98-e6be-3c21-b8a8-e92344183641"
+    assert offline_uuid("Alex") == "36532b5e-c442-3dbb-a24c-c7e55d0f979a"
+    assert offline_uuid("Builder_3") == "613bd0f9-5f12-362c-9a27-b77930650852"
+    assert offline_uuid("steve") != offline_uuid("Steve")
+    for bad in ("ab", "a" * 17, "x;rm", "a b", "../x", "$(id)", ""):
+        try:
+            name(bad)
+            raise AssertionError(bad)
+        except Fail:
+            pass
+    assert IP.sub("[address]", "Alex[/10.1.2.3:5123] logged in") == "Alex[/[address]] logged in"
+    return {"selftest": "passed"}
+
+
+def main():
+    args = [a for a in sys.argv[1:] if a != "--json"]
+    try:
+        out = {"ok": True, **run(args)}
+    except Fail as e:
+        out = {"ok": False, "error": str(e)}
+    except subprocess.TimeoutExpired:
+        out = {"ok": False, "error": "The server took too long to answer"}
+    except Exception as e:  # never a traceback with paths or secrets in it
+        out = {"ok": False, "error": "kc failed (%s)" % type(e).__name__}
+    print(json.dumps(out))
+    sys.exit(0 if out["ok"] else 1)
+
+
+if __name__ == "__main__":
+    main()

@@ -44,6 +44,8 @@ struct RecorderPage: View {
                     .animation(motion, value: store.elapsed)
                     .accessibilityLabel("Recorded \(store.elapsed / 60) minutes \(store.elapsed % 60) seconds")
                 Waveform(store: store)
+                    .onAppear { store.levelsWanted = true }
+                    .onDisappear { store.levelsWanted = false }
             case .preparing(let progress):
                 VStack(alignment: .leading, spacing: 4) {
                     Text(store.status).font(.system(size: 11)).lineLimit(1).minimumScaleFactor(0.75).truncationMode(.middle).opacity(0.75)
@@ -51,11 +53,12 @@ struct RecorderPage: View {
                 }
             case .finishing:
                 ProgressView().controlSize(.small)
-                Text("Saving the transcript…").font(.system(size: 12)).opacity(0.75)
+                Text(store.status.isEmpty ? "Saving the transcript…" : store.status).font(.system(size: 12)).lineLimit(1).truncationMode(.middle).opacity(0.75)
                 Spacer()
             case .off:
-                Text("Transcribed on this Mac. Nothing is uploaded.")
-                    .font(.system(size: 11.5)).opacity(0.55).lineLimit(1)
+                OpenFile(model: model)
+                Text(RecorderStore.accurateReady ? "Afrikaans and English, on this Mac" : "On this Mac. Nothing is uploaded.")
+                    .font(.system(size: 11)).opacity(0.55).lineLimit(1)
                 Spacer(minLength: 0)
             }
             Chip(title: "Captions", symbol: "captions.bubble", on: $store.captions, help: "Show what is being said under the closed notch")
@@ -107,6 +110,38 @@ private struct RecordButton: View {
         .opacity(store.canRecord ? 1 : 0.45)
         .help(store.helperURL == nil ? "The recorder is missing from this app" : "")
         .accessibilityLabel(live ? "Stop recording" : store.phase == .off ? "Start recording" : word)
+    }
+}
+
+/// Pick a voice recording to transcribe and summarise.
+private struct OpenFile: View {
+    var model: AppModel
+    @Environment(\.theme) private var theme
+    var body: some View {
+        Button(action: choose) {
+            Label("Transcribe a file", systemImage: "waveform.badge.plus").font(.system(size: 11.5, weight: .medium))
+                .padding(.horizontal, 10).frame(height: 28).background(theme.text.opacity(0.1), in: .capsule).contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .help("A voice memo, call or meeting recording: MP3, M4A, WAV, AIFF")
+        .dropDestination(for: URL.self) { urls, _ in
+            guard let u = urls.first else { return false }
+            model.recorder.transcribeFile(u)
+            return true
+        }
+    }
+    private func choose() {
+        let p = NSOpenPanel()
+        p.allowedContentTypes = [.audio, .mpeg4Audio, .mp3, .wav, .aiff, .movie]
+        p.allowsMultipleSelection = false
+        p.message = "Choose a recording to transcribe and summarise"
+        p.prompt = "Transcribe"
+        model.holdOpen = true
+        NSApp.activate()
+        p.begin { r in
+            model.holdOpen = false
+            if r == .OK, let u = p.url { model.recorder.transcribeFile(u) }
+        }
     }
 }
 
@@ -191,11 +226,17 @@ struct RecorderEar: View {
 /// The other side of the closed notch: moving bars.
 struct RecorderBars: View {
     var model: AppModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        // moved by the compositor while someone speaks: no redraw for every sound level
         if model.recorder.recording {
-            Bars(values: Array(model.recorder.levels.suffix(7)), width: 2.5, gap: 2.5, height: 16)
-                .accessibilityHidden(true)
+            Group {
+                if model.recorder.speaking && !reduceMotion { DancingBars(color: NSColor.systemRed.cgColor) }
+                else { HStack(spacing: 10.0 / 3) { ForEach(0..<4, id: \.self) { _ in Capsule().fill(.red).frame(width: 3, height: 3) } } }
+            }
+            .frame(width: 22, height: 16)
+            .accessibilityHidden(true)
         }
     }
 }
@@ -436,6 +477,10 @@ private struct RecordingDetail: View {
                 NSPasteboard.general.setString(shownText, forType: .string)
                 copied = true
                 Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
+            }
+            let audio = recording.transcript.deletingLastPathComponent().appendingPathComponent("recording.wav")
+            if FileManager.default.fileExists(atPath: audio.path) {
+                action("Play the audio", "play.circle") { NSWorkspace.shared.open(audio) }
             }
             action("Reveal in Finder", "folder") {
                 NSWorkspace.shared.activateFileViewerSelecting([showingSummary ? recording.summary : recording.transcript])

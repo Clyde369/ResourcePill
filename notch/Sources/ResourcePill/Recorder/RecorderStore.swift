@@ -16,6 +16,10 @@ import SwiftUI
     private(set) var phase = Phase.off
     private(set) var elapsed = 0 // seconds
     private(set) var level: Float = 0 // 0 (quiet) to 1 (loud)
+    /// Someone is speaking right now.
+    private(set) var speaking = false
+    /// The waveform is on screen.
+    @ObservationIgnored var levelsWanted = false
     private(set) var levels = [Float](repeating: 0, count: RecorderStore.history) // newest last
     private(set) var lines: [TranscriptLine] = []
     /// Progress or a warning from the recorder.
@@ -97,12 +101,36 @@ import SwiftUI
     func startRecording() {
         guard phase == .off else { return }
         problem = nil
-        guard send(["cmd": "start"]) else { return }
+        guard send(["cmd": "start"].merging(passOptions) { a, _ in a }) else { return }
         lines = []
         selected = nil
         elapsed = 0
         status = "Getting ready…"
         setPhase(.preparing(nil))
+    }
+
+    /// What the helper is told with every recording and file.
+    private var passOptions: [String: String] {
+        ["audio": defaults.object(forKey: "keepAudio") as? Bool ?? true ? "1" : "0",
+         "accurate": defaults.object(forKey: "accuratePass") as? Bool ?? true ? "1" : "0",
+         "language": ["af", "en", "auto"].contains(defaults.string(forKey: "speechLanguage") ?? "") ? defaults.string(forKey: "speechLanguage")! : "af"]
+    }
+
+    /// Fluister and whisper.cpp are installed, so recordings get the accurate pass.
+    static var accurateReady: Bool {
+        let m = URL.applicationSupportDirectory.appending(path: "ResourcePill/models/fluister-turbo/ggml-fluister-turbo-q5_0.bin")
+        return FileManager.default.fileExists(atPath: m.path) && ["/opt/homebrew/bin/whisper-cli", "/usr/local/bin/whisper-cli"].contains { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    /// A voice recording you chose: transcribed and summarised like a meeting.
+    func transcribeFile(_ url: URL) {
+        guard phase == .off, url.isFileURL else { return }
+        problem = nil
+        guard send(["cmd": "file", "path": url.path].merging(passOptions) { a, _ in a }) else { return }
+        lines = []
+        selected = nil
+        status = "Reading \(url.lastPathComponent)…"
+        setPhase(.finishing)
     }
 
     func stopRecording() {
@@ -199,9 +227,15 @@ import SwiftUI
             }
         case "level":
             guard phase == .live else { return }
-            level = min(max(Float(e.value ?? 0), 0), 1)
+            let v = min(max(Float(e.value ?? 0), 0), 1)
+            // the closed notch only needs to know whether someone is speaking; it changes rarely
+            let now = v > 0.04
+            if now != speaking { speaking = now }
+            // the page's waveform, only while it is on screen, and not for silence after silence
+            guard levelsWanted, !(v < 0.01 && levels.last ?? 0 < 0.01) else { return }
+            level = v
             levels.removeFirst()
-            levels.append(level)
+            levels.append(v)
         case "line":
             guard let who = e.who, let text = e.text else { return }
             lines.append(TranscriptLine(id: lines.count, time: Self.clockText(elapsed), who: who, text: text))
@@ -218,7 +252,7 @@ import SwiftUI
             selected = saved
             status = ""
             setPhase(.off)
-            alert("checkmark.circle.fill", .green, "Recording saved", saved.dateText)
+            alert("checkmark.circle.fill", .green, "Transcript saved", saved.dateText)
             let spoke = !lines.isEmpty
             if summaries, spoke { summarise(transcript) }
             onSaved?(transcript)
@@ -292,6 +326,7 @@ import SwiftUI
         } else if new != .live {
             clock?.cancel()
             level = 0
+            speaking = false
         }
     }
 
@@ -300,6 +335,7 @@ import SwiftUI
         clock?.cancel()
         clock = nil
         level = 0
+        speaking = false
         levels = Array(repeating: 0, count: Self.history)
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
         activity = nil

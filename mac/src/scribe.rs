@@ -34,6 +34,14 @@ pub fn downloading(name: &str, mb: u64, total: u32) -> String {
 pub struct Options {
     /// For tests: hear this wav file instead. No sound device is touched.
     pub test_wav: Option<PathBuf>,
+    /// Keep what was heard, the Mac and the microphone mixed, as recording.wav beside the transcript.
+    pub audio: bool,
+    /// After stopping, transcribe again with Fluister (Afrikaans and English) on the GPU, when installed.
+    pub accurate: bool,
+    /// "af" (Afrikaans and English, also mixed), "en", or "auto".
+    pub language: String,
+    /// Transcribe this sound file instead of recording.
+    pub file: Option<PathBuf>,
     /// Where recordings go, if not the usual folder.
     pub recordings: Option<PathBuf>,
     /// What to say when macOS lets us record nothing.
@@ -42,7 +50,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { test_wav: None, recordings: None, denied: "No sound to record: allow ResourcePill under System Settings → Privacy & Security → Microphone" }
+        Options { test_wav: None, audio: false, accurate: false, language: "af".into(), file: None, recordings: None, denied: "No sound to record: allow ResourcePill under System Settings → Privacy & Security → Microphone" }
     }
 }
 
@@ -75,7 +83,11 @@ impl Recorder {
                 let _ = tx.send(e);
                 wake();
             };
-            emit(match run(&options, &s, &l, &emit) {
+            let result = match &options.file {
+                Some(f) => transcribe_file(&options, f, &s, &emit),
+                None => run(&options, &s, &l, &emit),
+            };
+            emit(match result {
                 Ok(p) => Ev::Saved(p),
                 Err(e) => Ev::Failed(e),
             });
@@ -215,6 +227,8 @@ struct Track {
     pending: Vec<f32>,
     produced: u64, // 16 kHz samples so far, i.e. where this track is on the shared timeline
     resampler: Option<(u32, LinearResampler)>,
+    /// The sound itself, at 16 kHz, on the shared timeline.
+    wav: Option<crate::wav::Writer>,
 }
 
 type Phrase = (f64, Vec<f32>); // start in seconds, samples
@@ -241,11 +255,14 @@ impl Track {
             ..Default::default()
         };
         let vad = VoiceActivityDetector::create(&c, 60.0).ok_or("Could not load voice detection")?;
-        Ok(Track { vad, pending: Vec::new(), produced: 0, resampler: None })
+        Ok(Track { vad, pending: Vec::new(), produced: 0, resampler: None, wav: None })
     }
 
     fn push(&mut self, samples: &[f32]) -> Vec<Phrase> {
         self.produced += samples.len() as u64;
+        if let Some(w) = &mut self.wav {
+            w.write(samples);
+        }
         self.pending.extend_from_slice(samples);
         let whole = self.pending.len() / 512 * 512;
         for w in self.pending[..whole].chunks(512) {
@@ -532,6 +549,15 @@ fn run(options: &Options, stop: &AtomicBool, level: &Arc<AtomicU32>, emit: &dyn 
     let mut w = Writer::new(&models)?;
     let mut mac = Track::new(&models)?;
     let mut mic = Track::new(&models)?;
+    let accurate = if options.accurate { accurate(&models) } else { None };
+    if options.audio || accurate.is_some() {
+        // each on its own while recording; mixed into one file once stopped
+        mac.wav = crate::wav::Writer::create(&dir.join("mac.part.wav"));
+        mic.wav = crate::wav::Writer::create(&dir.join("microphone.part.wav"));
+        if mac.wav.is_none() || mic.wav.is_none() {
+            emit(Ev::Status("The audio can't be saved here; the transcript still is".into()));
+        }
+    }
     let mut out = fs::OpenOptions::new().append(true).open(&file).map_err(save_err)?;
     let mut save = |w: &mut Writer, src: Src, phrases: Vec<Phrase>| -> Result<(), String> {
         for p in phrases {
@@ -544,6 +570,8 @@ fn run(options: &Options, stop: &AtomicBool, level: &Arc<AtomicU32>, emit: &dyn 
     };
     let (mut mic_heard, mut mic_warned) = (false, !real);
     let mut checked = Instant::now();
+    // a device that keeps failing is tried again ever more slowly, never in a tight loop
+    let mut retry = Duration::from_secs(2);
     loop {
         let stopping = stop.load(Ordering::Relaxed);
         if stopping {
@@ -571,13 +599,18 @@ fn run(options: &Options, stop: &AtomicBool, level: &Arc<AtomicU32>, emit: &dyn 
             mic_warned = true;
             emit(Ev::Status("The microphone is silent: check System Settings → Privacy & Security → Microphone".into()));
         }
-        if real && !stopping && checked.elapsed() > Duration::from_secs(2) {
+        if real && !stopping && checked.elapsed() > retry {
             checked = Instant::now();
             let now = devices();
-            if broken.swap(false, Ordering::Relaxed) || now != in_use {
-                in_use = now; // headphones plugged in or out: follow the new devices
+            let failed = broken.swap(false, Ordering::Relaxed);
+            if failed || now != in_use {
+                // headphones plugged in or out: follow the new devices at once; a failing one, less often
+                retry = if now != in_use { Duration::from_secs(2) } else { (retry * 2).min(Duration::from_secs(60)) };
+                in_use = now;
                 streams.clear();
                 streams = open_all(&tx, t0, &broken, level, emit);
+            } else {
+                retry = Duration::from_secs(2);
             }
         }
     }
@@ -589,12 +622,356 @@ fn run(options: &Options, stop: &AtomicBool, level: &Arc<AtomicU32>, emit: &dyn 
     // write beside, then swap, so a full disk cannot cost the lines already saved
     let done = dir.join("transcript.tmp");
     fs::write(&done, head + &body).and_then(|_| fs::rename(&done, &file)).map_err(save_err)?;
+    if let (Some(a), Some(b)) = (mac.wav.take(), mic.wav.take()) {
+        let (pa, pb) = (dir.join("mac.part.wav"), dir.join("microphone.part.wav"));
+        let parts = a.finish().is_ok() & b.finish().is_ok();
+        if let (true, Some(acc)) = (parts && !w.lines.is_empty(), &accurate) {
+            emit(Ev::Status("Making the transcript more accurate…".into()));
+            let began = Instant::now();
+            match recording_lines(acc, &pa, &pb, &options.language, &mut w, stop) {
+                Ok(lines) if !lines.is_empty() => {
+                    let head = format!("# Transcript\n\nRecorded {} · speech model: {}, on this Mac\n\n", now.format("%Y-%m-%d %H:%M"), FLUISTER_NAME);
+                    let body: String = lines.iter().map(Line::md).collect();
+                    fs::write(&done, head + &body).and_then(|_| fs::rename(&done, &file)).map_err(save_err)?;
+                    emit(Ev::Status(format!("More accurate transcript saved ({:.0} s)", began.elapsed().as_secs_f64())));
+                }
+                Ok(_) => {}
+                Err(e) => emit(Ev::Status(format!("{e} · kept the live transcript"))),
+            }
+        }
+        if !options.audio {
+            let _ = (fs::remove_file(&pa), fs::remove_file(&pb));
+            return Ok(file);
+        }
+        emit(Ev::Status("Saving the audio…".into()));
+        let ok = parts && mix(&pa, &pb, &dir.join("recording.wav")).is_ok();
+        // if mixing failed, the two parts stay: nothing heard is lost
+        if ok {
+            let _ = (fs::remove_file(&pa), fs::remove_file(&pb));
+        } else {
+            emit(Ev::Status("The audio was kept as two files beside the transcript".into()));
+        }
+    }
     Ok(file)
+}
+
+// ---------- the accurate pass ----------
+
+pub const FLUISTER: &str = "fluister-turbo/ggml-fluister-turbo-q5_0.bin";
+pub const FLUISTER_VAD: &str = "fluister-turbo/ggml-silero-v5.1.2.bin";
+const FLUISTER_NAME: &str = "Fluister Turbo (Afrikaans and English, Whisper on the GPU)";
+
+/// whisper.cpp (Homebrew's, with the GPU) and the Fluister model, when both are there.
+pub struct Accurate {
+    cli: PathBuf,
+    model: PathBuf,
+    vad: Option<PathBuf>,
+}
+
+pub fn accurate(models: &Path) -> Option<Accurate> {
+    let cli = ["/opt/homebrew/bin/whisper-cli", "/usr/local/bin/whisper-cli"].iter().map(PathBuf::from).find(|p| p.exists())?;
+    let model = models.join(FLUISTER);
+    let vad = Some(models.join(FLUISTER_VAD)).filter(|p| p.exists());
+    model.exists().then_some(Accurate { cli, model, vad })
+}
+
+/// What was said in a 16 kHz wav, as (start, end, text) in seconds.
+fn whisper(a: &Accurate, wav: &Path, language: &str, stop: &AtomicBool) -> Result<Vec<(f64, f64, String)>, String> {
+    let prefix = wav.with_extension("whisper");
+    let json = prefix.with_extension("whisper.json");
+    let lang = if ["af", "en"].contains(&language) { language } else { "auto" };
+    let mut c = Command::new(&a.cli);
+    c.arg("-m").arg(&a.model).arg("-f").arg(wav).args(["-l", lang, "-oj", "-np", "-sns", "-t", "4", "-mc", "64"]).arg("-of").arg(&prefix);
+    // only where someone speaks: faster, and no words made up from silence
+    if let Some(v) = &a.vad {
+        c.arg("--vad").arg("-vm").arg(v).args(["-vsd", "300", "-vmsd", "28"]);
+    }
+    let mut child = c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| format!("whisper.cpp couldn't start: {e}"))?;
+    let status = loop {
+        if stop.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = fs::remove_file(&json);
+            return Err("Stopped".into());
+        }
+        if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
+            break s;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let text = fs::read_to_string(&json).map_err(|_| format!("whisper.cpp gave no transcript ({status})"))?;
+    let _ = fs::remove_file(&json);
+    parse_whisper(&text)
+}
+
+fn parse_whisper(text: &str) -> Result<Vec<(f64, f64, String)>, String> {
+    let v: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("whisper.cpp's transcript is unreadable: {e}"))?;
+    Ok(v["transcription"]
+        .as_array()
+        .map(|a| a.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|s| {
+            let t = s["text"].as_str()?.trim().to_string();
+            // markers such as [BLANK_AUDIO] or (music) are not words
+            let marker = (t.starts_with('[') && t.ends_with(']')) || (t.starts_with('(') && t.ends_with(')'));
+            (!t.is_empty() && !marker).then(|| (s["offsets"]["from"].as_f64().unwrap_or(0.0) / 1000.0, s["offsets"]["to"].as_f64().unwrap_or(0.0) / 1000.0, t))
+        })
+        .collect())
+}
+
+/// The other people from the Mac's sound, with their voices told apart; you from the microphone,
+/// unless it was the speakers' echo.
+fn recording_lines(a: &Accurate, mac: &Path, mic: &Path, language: &str, w: &mut Writer, stop: &AtomicBool) -> Result<Vec<Line>, String> {
+    let others = whisper(a, mac, language, stop)?;
+    let mine = whisper(a, mic, language, stop)?;
+    let audio = Wave::read(&mac.to_string_lossy()).map(|w| w.samples().to_vec()).unwrap_or_default();
+    let mut lines: Vec<Line> = others.iter().map(|(s, e, t)| Line { t: *s, who: w.speakers.label(slice(&audio, *s, *e)), text: t.clone() }).collect();
+    for (s, e, t) in mine {
+        let covered: f64 = others.iter().map(|(a, b, _)| (b.min(e) - a.max(s)).max(0.0)).sum();
+        if covered <= 0.6 * (e - s) {
+            lines.push(Line { t: s, who: "You".into(), text: t });
+        }
+    }
+    lines.sort_by(|x, y| x.t.total_cmp(&y.t));
+    Ok(lines)
+}
+
+fn slice(audio: &[f32], s: f64, e: f64) -> &[f32] {
+    let a = ((s * RATE as f64) as usize).min(audio.len());
+    let b = ((e * RATE as f64) as usize).clamp(a, audio.len());
+    &audio[a..b]
+}
+
+/// A sound file someone chose: made 16 kHz mono by macOS itself, transcribed, saved like a recording.
+fn transcribe_file(options: &Options, input: &Path, stop: &AtomicBool, emit: &dyn Fn(Ev)) -> Result<PathBuf, String> {
+    let models = models_dir();
+    for id in NEEDED {
+        install(catalog::find(id).ok_or("unknown model")?, &models, stop, emit)?;
+    }
+    let now = chrono::Local::now();
+    let name = input.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+    let safe: String = name.chars().filter(|c| !"/:\\".contains(*c)).take(60).collect();
+    let dir = options.recordings.clone().unwrap_or_else(recordings_dir).join(format!("{} {}", now.format("%Y-%m-%d %H.%M.%S"), safe));
+    fs::create_dir_all(&dir).map_err(|e| format!("Cannot save to {}: {e}", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+    }
+    emit(Ev::Status("Reading the file…".into()));
+    let wav = dir.join(if options.audio { "recording.wav" } else { "input.part.wav" });
+    let ok = Command::new("/usr/bin/afconvert").args(["-f", "WAVE", "-d", "LEI16@16000", "-c", "1"]).arg(input).arg(&wav).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    if !ok.is_ok_and(|s| s.success()) {
+        let _ = fs::remove_dir_all(&dir);
+        return Err("That file couldn't be read. MP3, M4A, WAV, AIFF and CAF work.".into());
+    }
+    let Some(audio) = fs::read(&wav).ok().and_then(|b| pcm16(&b)) else {
+        let _ = fs::remove_dir_all(&dir);
+        return Err("That file couldn't be read: it converted, but the result had no sound in it.".into());
+    };
+    let secs = audio.len() as f64 / RATE as f64;
+    let mut w = Writer::new(&models)?;
+    let began = Instant::now();
+    let acc = if options.accurate { accurate(&models) } else { None };
+    let model = if acc.is_some() { FLUISTER_NAME } else { "Parakeet TDT v3" };
+    let lines: Vec<Line>;
+    if let Some(a) = &acc {
+        emit(Ev::Status(format!("Transcribing {} on the GPU…", minutes(secs))));
+        lines = whisper(a, &wav, &options.language, stop)?.into_iter().map(|(s, e, t)| Line { t: s, who: w.speakers.label(slice(&audio, s, e)), text: t }).collect();
+    } else {
+        emit(Ev::Status(format!("Transcribing {}…", minutes(secs))));
+        let mut track = Track::new(&models)?;
+        let mut phrases = Vec::new();
+        for (i, c) in audio.chunks(RATE as usize * 30).enumerate() {
+            if stop.load(Ordering::Relaxed) {
+                return Err("Stopped".into());
+            }
+            phrases.extend(track.push(c));
+            for p in phrases.drain(..) {
+                if let Some(l) = w.add(Src::Mac, p) {
+                    emit(Ev::Line(l.who.clone(), l.text.clone()));
+                }
+            }
+            emit(Ev::Status(format!("Transcribing… {}%", ((i + 1) * RATE as usize * 30 * 100 / audio.len().max(1)).min(100))));
+        }
+        for p in track.finish() {
+            w.add(Src::Mac, p);
+        }
+        lines = std::mem::take(&mut w.lines);
+    }
+    for l in &lines {
+        emit(Ev::Line(l.who.clone(), l.text.clone()));
+    }
+    let head = format!("# Transcript\n\nFrom {} · {} · transcribed {} in {:.0} s · speech model: {}, on this Mac\n\n", input.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), minutes(secs), now.format("%Y-%m-%d %H:%M"), began.elapsed().as_secs_f64(), model);
+    let body: String = if lines.is_empty() { "Nothing was said.\n".into() } else { lines.iter().map(Line::md).collect() };
+    let file = dir.join("transcript.md");
+    fs::write(&file, head + &body).map_err(|e| format!("Cannot save the transcript: {e}"))?;
+    if !options.audio {
+        let _ = fs::remove_file(&wav);
+    }
+    Ok(file)
+}
+
+fn minutes(secs: f64) -> String {
+    let s = secs.round() as u64;
+    if s >= 3600 { format!("{}h {:02}m", s / 3600, s % 3600 / 60) } else { format!("{}:{:02}", s / 60, s % 60) }
+}
+
+/// Two 16 kHz mono WAV files, added together into one, a little at a time.
+fn mix(a: &Path, b: &Path, out: &Path) -> std::io::Result<()> {
+    use std::io::{BufReader, Read};
+    let open = |p: &Path| -> std::io::Result<BufReader<fs::File>> {
+        let mut r = BufReader::new(fs::File::open(p)?);
+        r.read_exact(&mut [0u8; 44])?;
+        Ok(r)
+    };
+    let (mut ra, mut rb) = (open(a)?, open(b)?);
+    let tmp = out.with_extension("part");
+    let mut w = crate::wav::Writer::create(&tmp).ok_or_else(|| std::io::Error::other("cannot write the audio"))?;
+    let (mut ba, mut bb) = (vec![0u8; 1 << 16], vec![0u8; 1 << 16]);
+    let mut buf = Vec::with_capacity(1 << 15);
+    loop {
+        let (na, nb) = (fill(&mut ra, &mut ba)?, fill(&mut rb, &mut bb)?);
+        if na == 0 && nb == 0 {
+            break;
+        }
+        buf.clear();
+        let sample = |b: &[u8], n: usize, i: usize| if i + 1 < n { i16::from_le_bytes([b[i], b[i + 1]]) as f32 / 32768.0 } else { 0.0 };
+        for i in (0..na.max(nb)).step_by(2) {
+            buf.push(sample(&ba, na, i) + sample(&bb, nb, i));
+        }
+        w.write(&buf);
+    }
+    w.finish()?;
+    fs::rename(&tmp, out)
+}
+
+/// As much as there is, up to the buffer's size.
+fn fill(r: &mut impl std::io::Read, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut n = 0;
+    while n < buf.len() {
+        match r.read(&mut buf[n..])? {
+            0 => break,
+            k => n += k,
+        }
+    }
+    Ok(n)
+}
+
+/// 16-bit PCM from any ordinary WAV: plain or "extensible" format, extra chunks (afconvert adds FLLR
+/// padding) skipped. Mono expected; more channels are averaged.
+fn pcm16(b: &[u8]) -> Option<Vec<f32>> {
+    if b.len() < 12 || &b[0..4] != b"RIFF" || &b[8..12] != b"WAVE" { return None; }
+    let u16le = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
+    let u32le = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+    let (mut i, mut channels) = (12usize, 0u16);
+    while i + 8 <= b.len() {
+        let (id, len) = (&b[i..i + 4], u32le(i + 4) as usize);
+        let body = i + 8;
+        let end = body.checked_add(len)?.min(b.len());
+        if id == b"fmt " && len >= 16 {
+            let tag = u16le(body);
+            let bits = u16le(body + 14);
+            // 1 = PCM; 0xFFFE = extensible, whose sub-format must be PCM too
+            let pcm = tag == 1 || (tag == 0xFFFE && len >= 26 && u16le(body + 24) == 1);
+            if !pcm || bits != 16 { return None; }
+            channels = u16le(body + 2).max(1);
+        } else if id == b"data" {
+            if channels == 0 { return None; }
+            let c = channels as usize;
+            let frames = b[body..end].chunks_exact(2 * c);
+            let out: Vec<f32> = frames.map(|f| f.chunks_exact(2).map(|s| i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0).sum::<f32>() / c as f32).collect();
+            return if out.is_empty() { None } else { Some(out) };
+        }
+        i = end + (len & 1); // chunks are padded to even lengths
+    }
+    None
 }
 
 #[cfg(test)]
 mod tests {
+    use super::pcm16;
+
+    fn chunk(id: &[u8], body: &[u8]) -> Vec<u8> {
+        let mut v = id.to_vec();
+        v.extend((body.len() as u32).to_le_bytes());
+        v.extend(body);
+        if body.len() % 2 == 1 { v.push(0); }
+        v
+    }
+    fn wav(fmt: Vec<u8>, extra: &[u8]) -> Vec<u8> {
+        let mut body = b"WAVE".to_vec();
+        body.extend(chunk(b"fmt ", &fmt));
+        body.extend(chunk(b"FLLR", extra));
+        body.extend(chunk(b"data", &[0x00, 0x40, 0x00, 0xC0])); // 0.5, -0.5
+        let mut v = b"RIFF".to_vec();
+        v.extend((body.len() as u32).to_le_bytes());
+        v.extend(body);
+        v
+    }
+    fn fmt(tag: u16, bits: u16, sub: Option<u16>) -> Vec<u8> {
+        let mut f = Vec::new();
+        f.extend(tag.to_le_bytes());
+        f.extend(1u16.to_le_bytes());
+        f.extend(16000u32.to_le_bytes());
+        f.extend(32000u32.to_le_bytes());
+        f.extend(2u16.to_le_bytes());
+        f.extend(bits.to_le_bytes());
+        if let Some(s) = sub {
+            f.extend(22u16.to_le_bytes());
+            f.extend(16u16.to_le_bytes());
+            f.extend(4u32.to_le_bytes());
+            f.extend(s.to_le_bytes());
+            f.extend([0u8; 14]);
+        }
+        f
+    }
+
+    #[test]
+    fn reads_plain_and_extensible_wavs_with_padding() {
+        assert_eq!(pcm16(&wav(fmt(1, 16, None), &[0; 7])), Some(vec![0.5, -0.5]));
+        assert_eq!(pcm16(&wav(fmt(0xFFFE, 16, Some(1)), &[0; 4020])), Some(vec![0.5, -0.5]));
+        assert_eq!(pcm16(&wav(fmt(0xFFFE, 16, Some(3)), &[])), None); // float inside: not ours
+        assert_eq!(pcm16(&wav(fmt(1, 24, None), &[])), None);
+        assert_eq!(pcm16(b"RIFF\x04\0\0\0WAVE"), None);
+        assert_eq!(pcm16(b"not a wav at all"), None);
+    }
+
     use super::*;
+
+    #[test]
+    fn audio_is_mixed_whole() {
+        let dir = std::env::temp_dir().join(format!("rp-mix-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (a, b, out) = (dir.join("a.wav"), dir.join("b.wav"), dir.join("out.wav"));
+        let mut w = crate::wav::Writer::create(&a).unwrap();
+        w.write(&vec![0.25; 40_000]);
+        w.finish().unwrap();
+        let mut w = crate::wav::Writer::create(&b).unwrap();
+        w.write(&vec![0.5; 70_001]);
+        w.finish().unwrap();
+        mix(&a, &b, &out).unwrap();
+        let got = Wave::read(&out.to_string_lossy()).unwrap();
+        let s = got.samples();
+        assert_eq!((got.sample_rate(), s.len()), (16_000, 70_001));
+        assert!((s[0] - 0.75).abs() < 0.001 && (s[39_999] - 0.75).abs() < 0.001 && (s[40_000] - 0.5).abs() < 0.001 && (s[70_000] - 0.5).abs() < 0.001);
+        assert!(!dir.join("out.part").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn whisper_transcripts_are_read() {
+        let j = r#"{"transcription":[{"offsets":{"from":0,"to":2500},"text":" Goeie môre, kan ons begin?"},{"offsets":{"from":2600,"to":3000},"text":" [BLANK_AUDIO]"},{"offsets":{"from":3100,"to":4000},"text":"(musiek)"},{"offsets":{"from":4000,"to":6200},"text":" Yes, let's go."}]}"#;
+        let l = parse_whisper(j).unwrap();
+        assert_eq!(l, vec![(0.0, 2.5, "Goeie môre, kan ons begin?".to_string()), (4.0, 6.2, "Yes, let's go.".to_string())]);
+        assert!(parse_whisper("nope").is_err());
+        assert!(parse_whisper("{}").unwrap().is_empty());
+        assert_eq!(slice(&[0.0; 16_000], 0.5, 9.0).len(), 8000);
+        assert_eq!(slice(&[0.0; 10], 5.0, 1.0).len(), 0);
+        assert_eq!(minutes(75.4), "1:15");
+        assert_eq!(minutes(3725.0), "1h 02m");
+    }
 
     #[test]
     fn gaps_are_filled_only_past_the_tolerance() {
