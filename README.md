@@ -72,7 +72,7 @@ Server addresses and names are typed in on that page and stay on your Mac. Chang
 - **First recording** downloads about 560 MB of speech models, once. **The first summary** downloads about 2.6 GB, once. Transcripts and summaries are made on your Mac.
 - **Start at login:** Settings → General → Open at login.
 - **Paseo, Claude and GPT (optional):** install [Paseo](https://paseo.sh) and sign in to Claude or Codex there. The Paseo and Ask pages then work; no API keys. What you send on those pages goes to that provider.
-- **Updates are automatic.** The pill watches this branch on GitHub. When something new is pushed it pulls it into `ResourcePill-mac`, builds it in the background at low priority, and restarts into it when you're not recording (if the new version doesn't start, it puts the old one back). See or change this in Settings → General → Updates. It never overwrites files you changed yourself in `ResourcePill-mac`; keep that folder where you cloned it.
+- **Updates are automatic.** The pill watches this branch on GitHub. When something new is pushed it pulls it into `ResourcePill-mac`, builds it in the background at low priority, and restarts into it when you're not recording (if the new version doesn't start, it puts the old one back). See or change this in Settings → General → Updates; **Check now** looks straight away instead of within 30 minutes. It never overwrites files you changed yourself in `ResourcePill-mac`; keep that folder where you cloned it.
 - **Quit:** Settings → General → Quit. **Uninstall:** quit, then delete `/Applications/ResourcePill.app` and `~/Library/Application Support/ResourcePill` (the models). Your recordings in `Documents/ResourcePill` stay.
 
 The rest of this page describes the Windows app.
