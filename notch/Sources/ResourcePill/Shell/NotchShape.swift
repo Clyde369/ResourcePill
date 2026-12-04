@@ -11,10 +11,11 @@ struct NotchMetrics: Equatable {
     static let page = CGSize(width: 640, height: 340)
     static let openWidth: CGFloat = page.width + 2 * 22
 
-    static func closed(notch: CGSize, ear: CGFloat, strip: Bool = false, peek: Bool) -> NotchMetrics {
+    static func closed(notch: CGSize, ear: CGFloat, strip: Bool = false, time: Bool = false, peek: Bool) -> NotchMetrics {
         // without ears it is exactly the hardware notch: nothing may stick out
         let grow: CGFloat = peek ? 4 : 0
-        return NotchMetrics(width: notch.width + 2 * ear + 2 * grow, height: notch.height + grow + (strip ? LoadStrip.height : 0), radius: min(10, notch.height / 3) + grow / 2 + (strip ? 2 : 0), flare: ear > 0 || peek ? 6 : 0)
+        let below: CGFloat = time ? TimeStrip.height : strip ? LoadStrip.height : 0
+        return NotchMetrics(width: notch.width + 2 * ear + 2 * grow, height: notch.height + grow + below, radius: min(10, notch.height / 3) + grow / 2 + (below > 0 ? 2 : 0), flare: ear > 0 || peek ? 6 : 0)
     }
     static func alert(notch: CGSize, ear: CGFloat) -> NotchMetrics {
         NotchMetrics(width: max(notch.width + 2 * ear, 400), height: notch.height + 58, radius: 24, flare: 9)

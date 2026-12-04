@@ -43,10 +43,12 @@ import SwiftUI
     var showsKuumba: Bool { model.settings.has(.kuumba) && model.kuumba.hasToken && baseEar + KuumbaChip.width + 6 <= room }
     /// Not in use and not pointed at: only the notch, with its strip (and the music's glow underneath).
     var tucked: Bool { model.settings.tuck && phase == .closed && !peek && !(model.settings.has(.meetings) && model.isRecording) }
+    /// Resting, the time sits under the notch (the notch itself has no pixels to show it).
+    var tuckedTime: Bool { tucked && model.settings.clock }
     var metrics: NotchMetrics { metrics(for: phase) }
     func metrics(for p: Phase) -> NotchMetrics {
         switch p {
-        case .closed: .closed(notch: notch, ear: tucked ? 0 : earWidth, strip: model.settings.loadStrip, peek: peek)
+        case .closed: .closed(notch: notch, ear: tucked ? 0 : earWidth, strip: model.settings.loadStrip, time: tuckedTime, peek: peek)
         case .alert: .alert(notch: notch, ear: earWidth)
         case .open: .open(notch: notch, lift: lift)
         }

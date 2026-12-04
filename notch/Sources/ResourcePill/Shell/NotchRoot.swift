@@ -67,7 +67,8 @@ struct NotchRoot: View {
             case .closed:
                 VStack(spacing: 0) {
                     if state.tucked { Color.clear.frame(height: state.notch.height) } else { Ears(state: state).transition(.opacity) }
-                    if state.model.settings.loadStrip { LoadStrip(model: state.model, plain: state.plain).frame(width: state.metrics.width) }
+                    if state.tuckedTime { TimeStrip(model: state.model, plain: state.plain).frame(width: state.metrics.width).transition(.opacity) }
+                    else if state.model.settings.loadStrip { LoadStrip(model: state.model, plain: state.plain).frame(width: state.metrics.width) }
                 }
                 .transition(.behind(state.plain, blur: state.rich, scale: 0.9, delay: 0.1))
             case .alert:

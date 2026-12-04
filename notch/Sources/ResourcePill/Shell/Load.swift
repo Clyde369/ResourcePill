@@ -59,3 +59,42 @@ struct LoadStrip: View {
         .accessibilityLabel("This Mac: \(load.title), \(Int((score * 100).rounded())) percent")
     }
 }
+
+
+/// Under the resting notch: the time in the middle, the load as light running out from it on both sides.
+struct TimeStrip: View {
+    var model: AppModel
+    var plain: Bool
+    static let height: CGFloat = 14
+    var body: some View {
+        let load = model.stats.load, score = model.stats.score, bars = model.settings.loadStrip
+        HStack(spacing: 6) {
+            if bars { side(load, score, leading: false) }
+            TimelineView(.everyMinute) { t in
+                Text(model.settings.time(t.date)).font(.system(size: 10.5, weight: .semibold, design: .rounded)).monospacedDigit()
+                    .foregroundStyle(.white.opacity(0.92)).fixedSize()
+                    .shadow(color: .black.opacity(model.albumFlows ? 0.8 : 0), radius: 2)
+                    .contentTransition(.numericText())
+            }
+            if bars { side(load, score, leading: true) }
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 2)
+        .frame(height: Self.height)
+        .animation(plain ? nil : .spring(duration: 0.8, bounce: 0.1), value: score)
+        .animation(.easeInOut(duration: 0.5), value: load)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(model.settings.time(.now)). This Mac: \(load.title)")
+    }
+    /// Grows outwards from the time.
+    private func side(_ load: Load, _ score: Double, leading: Bool) -> some View {
+        GeometryReader { g in
+            ZStack(alignment: leading ? .leading : .trailing) {
+                if model.albumFlows { Capsule().fill(.black.opacity(0.72)).frame(height: 4.5) }
+                Capsule().fill(load.color).frame(width: max(6, g.size.width * score), height: 2.5)
+                    .shadow(color: load.color.opacity(model.settings.performance == .high ? 0.9 : 0), radius: 3)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: leading ? .leading : .trailing)
+        }
+    }
+}
