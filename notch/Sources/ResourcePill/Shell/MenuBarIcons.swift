@@ -6,12 +6,13 @@ import SwiftUI
 /// Other apps' menu bar icons: where they are, so the pill never grows over them, and a way to
 /// open them from inside the pill. Reads positions through Accessibility; touches nothing else.
 @MainActor @Observable final class MenuBarIcons {
-    struct Icon: Identifiable {
+    struct Icon: Identifiable, @unchecked Sendable {
         let id: String
         let pid: pid_t
         let name: String
         let x: CGFloat, width: CGFloat
         let element: AXUIElement
+        var apple = false
         var image: NSImage? { NSRunningApplication(processIdentifier: pid)?.icon }
     }
     private(set) var icons: [Icon] = []
@@ -67,41 +68,57 @@ import SwiftUI
         }
     }
 
+    @ObservationIgnored private var scanning = false
+    /// Asking every app where its icons are can take a while (a slow app answers late): never on the main thread.
     func look() {
         guard !previewing else { return }
         trusted = AXIsProcessTrusted()
         guard trusted, notchWidth > 0 else { roomLeft = nil; roomRight = nil; icons = []; return }
+        guard !scanning else { return }
+        scanning = true
         let me = ProcessInfo.processInfo.processIdentifier
-        var found: [Icon] = []
-        for app in NSWorkspace.shared.runningApplications where app.processIdentifier != me {
-            let a = AXUIElementCreateApplication(app.processIdentifier)
-            AXUIElementSetMessagingTimeout(a, 0.15) // a hung app can't hold the notch up
-            guard let bar: AXUIElement = Self.value(a, kAXExtrasMenuBarAttribute) else { continue }
-            let kids: [AXUIElement] = Self.value(bar, kAXChildrenAttribute) ?? []
-            for (i, k) in kids.enumerated() {
-                guard let f = Self.frame(k), abs(f.minY - screenTop) < 8, f.width > 0 else { continue }
-                let name = (Self.value(k, kAXDescriptionAttribute) as String?).flatMap { $0.isEmpty ? nil : $0 } ?? app.localizedName ?? "App"
-                found.append(Icon(id: "\(app.processIdentifier)-\(i)", pid: app.processIdentifier, name: name, x: f.minX, width: f.width, element: k))
-            }
+        let apps = NSWorkspace.shared.runningApplications.filter { $0.processIdentifier != me }
+            .map { (pid: $0.processIdentifier, name: $0.localizedName ?? "App", apple: $0.bundleIdentifier?.hasPrefix("com.apple.") == true) }
+        let front = NSWorkspace.shared.frontmostApplication.map(\.processIdentifier).flatMap { $0 == me ? nil : $0 }
+        let (top, right, left) = (screenTop, midX + notchWidth / 2, midX - notchWidth / 2)
+        Task.detached(priority: .utility) { [weak self] in
+            let found = Self.scan(apps, top: top)
+            let menusEnd = front.flatMap { Self.menusEnd($0, top: top, left: left) }
+            await self?.apply(found, menusEnd: menusEnd, right: right, left: left)
         }
-        found.sort { $0.x < $1.x }
-        let right = midX + notchWidth / 2, left = midX - notchWidth / 2
+    }
+
+    private func apply(_ found: [Icon], menusEnd: CGFloat?, right: CGFloat, left: CGFloat) {
+        scanning = false
         let firstRight = found.first { $0.x >= right - 2 }?.x
         roomRight = firstRight.map { max(0, $0 - right - 6) }
-        // the open app's own menus run in from the left
-        var menusEnd: CGFloat?
-        if let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != me {
-            let a = AXUIElementCreateApplication(front.processIdentifier)
-            AXUIElementSetMessagingTimeout(a, 0.15)
-            if let bar: AXUIElement = Self.value(a, kAXMenuBarAttribute) {
-                let ends = (Self.value(bar, kAXChildrenAttribute) as [AXUIElement]? ?? []).compactMap(Self.frame).filter { abs($0.minY - screenTop) < 8 && $0.maxX <= left + 2 }.map(\.maxX)
-                menusEnd = ends.max()
-            }
-        }
         roomLeft = menusEnd.map { max(0, left - $0 - 6) }
         // system icons (battery, Wi-Fi, clock) always stay visible on the far right: not worth repeating
-        icons = found.filter { NSRunningApplication(processIdentifier: $0.pid)?.bundleIdentifier?.hasPrefix("com.apple.") != true }
+        icons = found.filter { !$0.apple }
     }
+
+    nonisolated private static func scan(_ apps: [(pid: pid_t, name: String, apple: Bool)], top: CGFloat) -> [Icon] {
+        var found: [Icon] = []
+        for app in apps {
+            let a = AXUIElementCreateApplication(app.pid)
+            AXUIElementSetMessagingTimeout(a, 0.15) // a hung app can't hold things up
+            guard let bar: AXUIElement = value(a, kAXExtrasMenuBarAttribute) else { continue }
+            let kids: [AXUIElement] = value(bar, kAXChildrenAttribute) ?? []
+            for (i, k) in kids.enumerated() {
+                guard let f = frame(k), abs(f.minY - top) < 8, f.width > 0 else { continue }
+                let name = (value(k, kAXDescriptionAttribute) as String?).flatMap { $0.isEmpty ? nil : $0 } ?? app.name
+                found.append(Icon(id: "\(app.pid)-\(i)", pid: app.pid, name: name, x: f.minX, width: f.width, element: k, apple: app.apple))
+            }
+        }
+        return found.sorted { $0.x < $1.x }
+    }
+    nonisolated private static func menusEnd(_ pid: pid_t, top: CGFloat, left: CGFloat) -> CGFloat? {
+        let a = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(a, 0.15)
+        guard let bar: AXUIElement = value(a, kAXMenuBarAttribute) else { return nil }
+        return (value(bar, kAXChildrenAttribute) as [AXUIElement]? ?? []).compactMap(frame).filter { abs($0.minY - top) < 8 && $0.maxX <= left + 2 }.map(\.maxX).max()
+    }
+
 
     /// Opens that icon's menu: the pill gets out of the way first.
     func open(_ icon: Icon) {
@@ -133,12 +150,12 @@ import SwiftUI
 
     func preview(room: CGFloat) { previewing = true; roomRight = room; roomLeft = room; trusted = true }
 
-    private static func value<T>(_ e: AXUIElement, _ attr: String) -> T? {
+    nonisolated private static func value<T>(_ e: AXUIElement, _ attr: String) -> T? {
         var v: CFTypeRef?
         guard AXUIElementCopyAttributeValue(e, attr as CFString, &v) == .success else { return nil }
         return v as? T
     }
-    private static func frame(_ e: AXUIElement) -> CGRect? {
+    nonisolated private static func frame(_ e: AXUIElement) -> CGRect? {
         var p: CFTypeRef?, s: CFTypeRef?
         guard AXUIElementCopyAttributeValue(e, kAXPositionAttribute as CFString, &p) == .success,
               AXUIElementCopyAttributeValue(e, kAXSizeAttribute as CFString, &s) == .success else { return nil }

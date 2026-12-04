@@ -30,11 +30,15 @@ import Observation
         }
     }
 
+    /// Tells the swap script this copy really started. Called before anything else at launch.
+    static func started() {
+        let commit = Bundle.main.url(forResource: "build", withExtension: "json").flatMap { try? Data(contentsOf: $0) }.flatMap { J(line: $0)?["commit"].str } ?? ""
+        try? FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        try? Data(commit.utf8).write(to: staging.appending(path: "started"))
+    }
+
     func start() {
         guard timer == nil else { return }
-        // tells the swap script this copy really started
-        try? FileManager.default.createDirectory(at: Self.staging, withIntermediateDirectories: true)
-        try? Data((built?.commit ?? "").utf8).write(to: Self.staging.appending(path: "started"))
         // a swap that had to be undone: don't try that commit again
         if let failed = try? String(contentsOf: Self.staging.appending(path: "failed"), encoding: .utf8) {
             UserDefaults.standard.set(failed.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "updateFailedFor")
@@ -144,7 +148,7 @@ import Observation
             [ -d "$target" ] || mv "$backup" "$target"; echo "$sha" > "$failed"; open "$target"; exit 0
         fi
         open "$target"
-        i=0; while [ $i -lt 60 ] && [ ! -f "$marker" ]; do sleep 0.5; i=$((i+1)); done
+        i=0; while [ $i -lt 180 ] && [ ! -f "$marker" ]; do sleep 0.5; i=$((i+1)); done
         if [ ! -f "$marker" ]; then
             pkill -x ResourcePill; sleep 1
             rm -rf "$target"; mv "$backup" "$target"; echo "$sha" > "$failed"; open "$target"

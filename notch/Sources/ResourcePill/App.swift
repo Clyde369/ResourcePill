@@ -183,6 +183,7 @@ struct NotchAlert: Identifiable, Equatable {
     private var shell: NotchShell?
     private var chimer: Chimer?
     func applicationDidFinishLaunching(_: Notification) {
+        Updater.started() // first: an update knows it came up, however long the rest takes
         if LiveTest.on { LiveTest.prepare() } // before anything reads the settings
         let model = AppModel()
         self.model = model
