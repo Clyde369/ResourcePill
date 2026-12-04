@@ -41,10 +41,12 @@ import SwiftUI
     /// Beside the clock once the server has ever answered, and only if it fits.
     var showsMinecraft: Bool { model.settings.has(.minecraft) && model.settings.clock && model.settings.minecraft && model.minecraft.known && baseEar + MinecraftChip.width + 8 <= room }
     var showsKuumba: Bool { model.settings.has(.kuumba) && model.kuumba.hasToken && baseEar + KuumbaChip.width + 6 <= room }
+    /// Not in use and not pointed at: only the notch, with its strip (and the music's glow underneath).
+    var tucked: Bool { model.settings.tuck && phase == .closed && !peek && !(model.settings.has(.meetings) && model.isRecording) }
     var metrics: NotchMetrics { metrics(for: phase) }
     func metrics(for p: Phase) -> NotchMetrics {
         switch p {
-        case .closed: .closed(notch: notch, ear: earWidth, strip: model.settings.loadStrip, peek: peek)
+        case .closed: .closed(notch: notch, ear: tucked ? 0 : earWidth, strip: model.settings.loadStrip, peek: peek)
         case .alert: .alert(notch: notch, ear: earWidth)
         case .open: .open(notch: notch, lift: lift)
         }

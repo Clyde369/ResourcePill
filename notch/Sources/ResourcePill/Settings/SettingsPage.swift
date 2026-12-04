@@ -98,6 +98,7 @@ struct SettingsPage: View {
             }
             SettingsCard(title: "The closed notch") {
                 ToggleRow(title: "Time", note: "Beside the closed notch.", on: $s.clock)
+                ToggleRow(title: "Shrink when not in use", note: "Just the notch until you point at it. Recording keeps it wide.", on: $s.tuck)
                 ToggleRow(title: "Load strip", note: "Under the notch. Green is idle, amber is working, red is working hard.", on: $s.loadStrip)
                 ToggleRow(title: "Album colours", note: "While music plays, its cover's colours flow through the notch. Not in Low.", on: $s.albumFlow)
                 if s.albumFlow { SettingsRow(title: "Album gradient") { PillPicker(options: AlbumStyle.allCases.map { ($0, $0.title) }, value: $s.albumStyle) } }

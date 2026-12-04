@@ -46,6 +46,8 @@ import SwiftUI
     var clock = Settings.saved("clock", true) { didSet { put("clock", clock) } }
     var minecraft = Settings.saved("minecraft", true) { didSet { put("minecraft", minecraft) } }
     var minecraftAlerts = Settings.saved("minecraftAlerts", true) { didSet { put("minecraftAlerts", minecraftAlerts) } }
+    /// At rest the pill is only the notch (and its strip); pointing at it brings the ears.
+    var tuck = Settings.saved("tuck", true) { didSet { put("tuck", tuck) } }
     var loadStrip = Settings.saved("loadStrip", true) { didSet { put("loadStrip", loadStrip) } }
     var albumFlow = Settings.saved("albumFlow", true) { didSet { put("albumFlow", albumFlow) } }
     var albumStyle = AlbumStyle(rawValue: Settings.saved("albumStyle", "")) ?? .circles { didSet { put("albumStyle", albumStyle.rawValue) } }

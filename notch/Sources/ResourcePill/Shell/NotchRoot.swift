@@ -26,11 +26,15 @@ struct NotchRoot: View {
                 .opacity(theme.glass && open ? 0 : 1)
                 .shadow(color: .black.opacity(state.phase == .closed || state.model.settings.performance == .low ? 0 : 0.38), radius: state.rich && open ? 22 : 12, y: open ? 10 : 5)
             if state.model.albumFlows {
+                let tucked = state.tucked
                 AlbumFlow(colors: state.model.coverPalette, style: state.model.settings.albumStyle, performance: state.model.settings.performance, still: still || state.plain)
                     .frame(width: m.full.width, height: m.height)
+                    // tucked: only a soft band along the bottom edge, the top stays the notch's black
+                    .mask(LinearGradient(stops: tucked ? [.init(color: .clear, location: 0.6), .init(color: .black.opacity(0.8), location: 1)] : [.init(color: .black, location: 0), .init(color: .black, location: 1)], startPoint: .top, endPoint: .bottom))
                     .clipShape(shape)
-                    // a little of it lights what is around, in High
-                    .shadow(color: state.rich && !open ? (state.model.coverColors.first ?? .clear).opacity(0.55) : .clear, radius: state.rich ? 9 : 0, y: 2)
+                    // and its light falls just below the notch
+                    .shadow(color: (tucked && state.model.settings.performance != .low) || (state.rich && !open) ? (state.model.coverColors.first ?? .clear).opacity(tucked ? 0.6 : 0.55) : .clear,
+                            radius: tucked ? 8 : state.rich ? 9 : 0, y: tucked ? 5 : 2)
                     .transition(.opacity.animation(.easeInOut(duration: 0.9)))
             }
             if state.model.albumFlows, state.phase != .closed {
@@ -50,6 +54,7 @@ struct NotchRoot: View {
         .animation(.easeInOut(duration: 0.9), value: state.model.albumFlows)
         .animation(.easeInOut(duration: 0.6), value: state.model.settings.albumStyle)
         .animation(state.openAnimation, value: state.earWidth) // the ears widen and narrow the shape
+        .animation(state.openAnimation, value: state.tucked)
         .environment(\.theme, theme)
         .environment(\.plainMotion, state.plain)
         .environment(\.colorScheme, theme.light ? .light : .dark)
@@ -61,7 +66,7 @@ struct NotchRoot: View {
             switch state.phase {
             case .closed:
                 VStack(spacing: 0) {
-                    Ears(state: state)
+                    if state.tucked { Color.clear.frame(height: state.notch.height) } else { Ears(state: state).transition(.opacity) }
                     if state.model.settings.loadStrip { LoadStrip(model: state.model, plain: state.plain).frame(width: state.metrics.width) }
                 }
                 .transition(.behind(state.plain, blur: state.rich, scale: 0.9, delay: 0.1))
