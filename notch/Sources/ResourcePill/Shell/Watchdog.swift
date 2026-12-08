@@ -2,32 +2,46 @@ import AppKit
 
 /// Notes when the notch stops responding: if the main thread is stuck for more than two seconds, one
 /// line goes to ~/Library/Logs/ResourcePill/hangs.log with what it was doing (never any content), and
-/// another when it is back. Costs one tiny wake-up a second.
+/// another when it is back. Costs one tiny wake-up a second. Time asleep (lid closed, screen off) never
+/// counts: the clock it uses stops while the Mac sleeps, and it rests while the screens are dark.
 final class Watchdog: @unchecked Sendable {
     static let shared = Watchdog()
     private let lock = NSLock()
-    private var answered = Date()
-    private var stuckSince: Date?
+    /// Seconds since boot, not counting sleep.
+    private static func now() -> Double { Double(DispatchTime.now().uptimeNanoseconds) / 1e9 }
+    private var answered = Watchdog.now()
+    private var stuckSince: (at: Double, wall: Date)?
+    private var dark = false
     var describe: @MainActor () -> String = { "" }
     private var last = ""
 
     func start() {
+        let ws = NSWorkspace.shared.notificationCenter
+        for (n, isDark) in [(NSWorkspace.screensDidSleepNotification, true), (NSWorkspace.willSleepNotification, true),
+                            (NSWorkspace.screensDidWakeNotification, false), (NSWorkspace.didWakeNotification, false)] {
+            ws.addObserver(forName: n, object: nil, queue: nil) { [self] _ in
+                lock.withLock { dark = isDark; answered = Self.now() }
+                if isDark { stuckSince = nil }
+            }
+        }
         let q = DispatchQueue(label: "notch.watchdog", qos: .utility)
         let t = DispatchSource.makeTimerSource(queue: q)
         t.schedule(deadline: .now() + 1, repeating: 1, leeway: .milliseconds(250))
         t.setEventHandler { [self] in
             DispatchQueue.main.async { [self] in
                 let what = MainActor.assumeIsolated { describe() }
-                lock.withLock { (answered, last) = (Date(), what) }
+                lock.withLock { (answered, last) = (Self.now(), what) }
             }
-            let (since, what) = lock.withLock { (answered, last) }
-            let gap = Date().timeIntervalSince(since)
+            let (since, what, isDark) = lock.withLock { (answered, last, dark) }
+            guard !isDark else { return }
+            let gap = Self.now() - since
             if gap > 2, stuckSince == nil {
-                stuckSince = since
-                write("stuck since \(Self.stamp(since)) (\(what))")
+                let wall = Date().addingTimeInterval(-gap)
+                stuckSince = (since, wall)
+                write("stuck since \(Self.stamp(wall)) (\(what))")
             } else if gap < 1.5, let s = stuckSince {
                 stuckSince = nil
-                write("responding again after \(String(format: "%.1f", Date().timeIntervalSince(s))) s")
+                write("responding again after \(String(format: "%.1f", Self.now() - s.at)) s")
             }
         }
         t.resume()
