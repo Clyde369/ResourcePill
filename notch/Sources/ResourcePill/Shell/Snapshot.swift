@@ -173,11 +173,6 @@ import SwiftUI
         lifted.lift = 40
         lifted.swipe = 60
         shot("open-fingers", lifted)
-        // before and after the shrinking notch, same moment, same data
-        model.settings.tuck = false
-        shot("compare-before", state(.closed), size: CGSize(width: 700, height: 120))
-        model.settings.tuck = true
-        shot("compare-after", state(.closed), size: CGSize(width: 700, height: 120))
         // a new install: the welcome page
         model.settings.features = Feature.starter.union([.homelab])
         model.settings.featuresChosen = false
